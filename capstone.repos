@@ -10,3 +10,11 @@ repositories:
     type: git
     url: https://github.com/robo-friends/m-explore-ros2.git
     version: 326cf8a
+  sllidar_ros2:
+    type: git
+    url: https://github.com/Slamtec/sllidar_ros2.git
+    version: 3430009
+  hector_slam:
+    type: git
+    url: https://github.com/KiiiLin/hector_slam_humble.git   # community ROS 2 port (humble branch, builds on Jazzy)
+    version: 38ad94a

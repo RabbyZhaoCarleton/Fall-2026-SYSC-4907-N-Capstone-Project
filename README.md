@@ -90,3 +90,13 @@ ros2 topic pub --once /explore/resume std_msgs/msg/Bool "{data: false}"     # pa
 **Change the maze:** edit the ASCII drawing in `maze_sim/scripts/make_maze.py` and run it; it writes `maze_sim/worlds/maze.sdf`.
 
 **Common problems:** "A Gazebo server is already running" or the robot stutters → run `gzkill`. Gazebo/RViz slow → `python3 tools/check_gpu.py`; if it says `llvmpipe`, rerun `./setup.sh`. Gazebo window crashes → use `gui:=false`. RViz ignores clicks → minimize and restore it, or `wsl --shutdown` from PowerShell.
+
+## Mapping with the real lidar
+
+Plug in the RPLIDAR C1 (on WSL, attach it with `usbipd` first), then:
+
+```bash
+ros2 launch maze_bringup hector_slam.launch.py
+```
+
+Full steps, including the one-time USB setup on Windows, are in [maze_bringup/README.md](maze_bringup/README.md).

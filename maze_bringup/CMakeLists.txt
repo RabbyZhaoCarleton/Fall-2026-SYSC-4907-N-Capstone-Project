@@ -3,6 +3,8 @@ project(maze_bringup)
 
 find_package(ament_cmake REQUIRED)
 
-# Placeholder package. Add install(DIRECTORY ...) rules once it has content.
+install(DIRECTORY launch config rviz
+  DESTINATION share/${PROJECT_NAME}
+)
 
 ament_package()

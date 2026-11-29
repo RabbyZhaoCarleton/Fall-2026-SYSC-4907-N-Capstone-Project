@@ -1,0 +1,42 @@
+# Hector SLAM (hector_mapping) parameters for the RPLIDAR C1, no wheel odometry.
+# Loaded by launch/hector_slam.launch.py.
+#
+# Without odometry, odom_frame is set to base_frame so hector publishes map -> base_link
+# directly from scan matching. Once the robot has odometry (EKF publishing odom -> base_link),
+# set odom_frame: odom and hector will publish map -> odom instead.
+/**:
+  ros__parameters:
+    # --- Frames -----------------------------------------------------------
+    map_frame: map
+    base_frame: base_link
+    odom_frame: base_link
+    pub_map_odom_transform: true
+    pub_map_scanmatch_transform: true
+    tf_map_scanmatch_transform_frame_name: scanmatcher_frame
+    use_tf_scan_transformation: true
+    use_tf_pose_start_estimate: false
+
+    # --- Scan input -------------------------------------------------------
+    scan_topic: scan
+    scan_subscriber_queue_size: 5
+    laser_min_dist: 0.15        # C1 blind zone is ~5 cm; ignore anything closer than the chassis
+    laser_max_dist: 12.0        # C1 rated range on white targets
+    laser_z_min_value: -1.0
+    laser_z_max_value: 1.0
+
+    # --- Map --------------------------------------------------------------
+    map_resolution: 0.025       # 2.5 cm cells: maze walls show clearly
+    map_size: 1024              # 1024 * 0.025 = 25.6 m square
+    map_start_x: 0.5            # start in the middle of the map
+    map_start_y: 0.5
+    map_multi_res_levels: 2
+    map_pub_period: 1.0         # seconds between /map publications
+
+    # --- Map update -------------------------------------------------------
+    update_factor_free: 0.4
+    update_factor_occupied: 0.9
+    map_update_distance_thresh: 0.2   # metres moved before the map is updated
+    map_update_angle_thresh: 0.06     # radians turned before the map is updated
+
+    advertise_map_service: true
+    pub_odometry: true          # also publish scanmatch_odom (nav_msgs/Odometry)

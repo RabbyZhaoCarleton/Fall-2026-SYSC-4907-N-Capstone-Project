@@ -11,14 +11,17 @@ tell the difference:
     /tf                             map -> base_link         a simple kinematic robot
     /explore/status, /explore/exits explore_lite_msgs        "exploration done" and where the exits are
     navigate_to_pose                nav2_msgs/action/NavigateToPose
-                                    drives the fake robot along a grid route at
-                                    cruise_speed, turning in place at sharp corners
+                                    drives the fake robot along a grid route: it
+                                    speeds up to cruise_speed, slows down to stop at
+                                    sharp corners and turns in place there
     /fake_world/robot               visualization_msgs/Marker   the robot, for RViz
 
 The robot "teleports" smoothly (no physics, no collisions): this simulator is
 for checking the planning logic and the ROS interfaces, not robot dynamics.
-Set speed_scale below 1 to make the robot slower than the planner's time model
-expects, to see how the estimates compare with "measured" times.
+It moves exactly the way the planner's time model assumes (same parameters),
+so the estimated and "measured" step times should agree; give it different
+cruise_speed / acceleration values to see what happens when the model is off.
+speed_scale makes the whole simulation run faster than real time.
 """
 
 import math
@@ -40,7 +43,7 @@ from visualization_msgs.msg import Marker
 from ..core.grid import LETHAL, UNKNOWN
 from ..core.maze_layout import layout_costmap, load_layout
 from ..core.search import dijkstra, extract_path, smooth_path
-from ..core.time_model import angle_diff
+from ..core.time_model import TimeModel, angle_diff, trapezoid_position, trapezoid_time
 from .conversions import quaternion_from_yaw, yaw_from_quaternion
 
 try:
@@ -63,9 +66,18 @@ class FakeWorld(Node):
         self.yaw = p('start_yaw', 0.0).value
         self.frame = p('global_frame', 'map').value
         self.robot_frame = p('robot_frame', 'base_link').value
-        self.cruise_speed = p('cruise_speed', 0.12).value
-        self.rotate_speed = p('rotate_speed', 0.8).value
-        self.inplace_turn_threshold = p('inplace_turn_threshold', 0.785).value
+        # Motion, same meaning and defaults as the planner's time model
+        # (core/time_model.py, config/global_planner.yaml).
+        d = TimeModel()
+        self.motion = TimeModel(
+            cruise_speed=p('cruise_speed', d.cruise_speed).value,
+            acceleration=p('acceleration', d.acceleration).value,
+            rotate_speed=p('rotate_speed', d.rotate_speed).value,
+            angular_acceleration=p('angular_acceleration', d.angular_acceleration).value,
+            inplace_turn_threshold=p('inplace_turn_threshold', d.inplace_turn_threshold).value,
+            turn_overhead=p('turn_overhead', d.turn_overhead).value,
+            goal_yaw_tolerance=p('goal_yaw_tolerance', d.goal_yaw_tolerance).value)
+        # speed_scale 4 runs the whole motion 4x faster than real time.
         self.speed_scale = p('speed_scale', 1.0).value
         self.exploration_time = p('exploration_time', 3.0).value
         # false: leave /global_costmap/costmap to a real Nav2 costmap (built from /map).
@@ -192,52 +204,93 @@ class FakeWorld(Node):
         points = smooth_path(self.grid, cells, 0.9)
         points[0], points[-1] = (sx, sy), (gx, gy)
 
-        speed = self.cruise_speed * self.speed_scale
-        turn_speed = self.rotate_speed * self.speed_scale
+        m = self.motion
         feedback = NavigateToPose.Feedback()
         remaining = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
 
-        def turn_to(heading):
-            # Sharp turns: rotate in place. Gentle ones: just take the new heading.
-            with self.lock:
-                d = angle_diff(self.yaw, heading)
-            if abs(d) < self.inplace_turn_threshold:
-                with self.lock:
-                    self.yaw = heading
-                return True
-            for _ in range(int(abs(d) / (turn_speed * DT))):
+        def play(duration, update):
+            """Advance a motion of `duration` seconds, calling update(t) every step.
+
+            Time runs speed_scale times faster than the wall clock. Returns False
+            if the goal was cancelled.
+            """
+            t = 0.0
+            while t < duration:
                 if goal_handle.is_cancel_requested:
                     return False
-                with self.lock:
-                    self.yaw += math.copysign(turn_speed * DT, d)
+                t = min(duration, t + DT * self.speed_scale)
+                update(t)
                 time.sleep(DT)
-            with self.lock:
-                self.yaw = heading
             return True
 
+        def rotate(angle):
+            """Turn in place by angle: speed up, turn, slow down, then settle."""
+            with self.lock:
+                yaw0 = self.yaw
+            total = trapezoid_time(angle, m.rotate_speed, m.angular_acceleration)
+
+            def update(t):
+                a = trapezoid_position(t, abs(angle), m.rotate_speed, m.angular_acceleration)
+                with self.lock:
+                    self.yaw = yaw0 + math.copysign(a, angle)
+            return play(total, update) and play(m.turn_overhead, lambda t: None)
+
+        def drive(run):
+            """Drive a straight run (list of points) from rest to rest."""
+            nonlocal remaining
+            lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(run, run[1:])]
+            length = sum(lengths)
+            if length < 1e-6:
+                return True
+            start_remaining = remaining
+
+            def update(t):
+                nonlocal remaining
+                s_along = trapezoid_position(t, length, m.cruise_speed, m.acceleration)
+                # Find the segment s_along falls on and the point on it.
+                left = s_along
+                last = len(lengths) - 1
+                for k, ((x0, y0), (x1, y1), seg) in enumerate(zip(run, run[1:], lengths)):
+                    if left <= seg or k == last:
+                        f = min(1.0, left / seg) if seg > 0 else 1.0
+                        with self.lock:
+                            self.x = x0 + (x1 - x0) * f
+                            self.y = y0 + (y1 - y0) * f
+                            if seg > 1e-6:   # gentle corners: take the new heading
+                                self.yaw = math.atan2(y1 - y0, x1 - x0)
+                        break
+                    left -= seg
+                remaining = max(0.0, start_remaining - s_along)
+                feedback.distance_remaining = remaining
+                goal_handle.publish_feedback(feedback)
+            return play(trapezoid_time(length, m.cruise_speed, m.acceleration), update)
+
+        # Cut the route into straight runs at sharp corners, exactly like the
+        # time model: drive a run, stop, turn in place, drive the next run.
+        run = [points[0]]
         for (x0, y0), (x1, y1) in zip(points, points[1:]):
-            seg = math.hypot(x1 - x0, y1 - y0)
-            if seg < 1e-6:
+            if math.hypot(x1 - x0, y1 - y0) < 1e-6:
                 continue
-            if not turn_to(math.atan2(y1 - y0, x1 - x0)):
-                goal_handle.canceled()
-                return NavigateToPose.Result()
-            steps = max(1, int(seg / (speed * DT)))
-            for k in range(1, steps + 1):
-                if goal_handle.is_cancel_requested:
+            heading = math.atan2(y1 - y0, x1 - x0)
+            with self.lock:
+                facing = self.yaw if len(run) == 1 else None
+            prev = facing if facing is not None else math.atan2(
+                run[-1][1] - run[-2][1], run[-1][0] - run[-2][0])
+            turn = angle_diff(prev, heading)
+            if abs(turn) >= m.inplace_turn_threshold:
+                if not drive(run) or not rotate(turn):
                     goal_handle.canceled()
                     return NavigateToPose.Result()
-                with self.lock:
-                    self.x = x0 + (x1 - x0) * k / steps
-                    self.y = y0 + (y1 - y0) * k / steps
-                time.sleep(DT)
-                remaining -= seg / steps
-                feedback.distance_remaining = max(0.0, remaining)
-                goal_handle.publish_feedback(feedback)
-        # Like Nav2's goal checker (yaw_goal_tolerance 0.25): finish at the goal heading.
+                run = [(x0, y0)]
+            run.append((x1, y1))
+        if not drive(run):
+            goal_handle.canceled()
+            return NavigateToPose.Result()
+
+        # Like Nav2's goal checker (yaw_goal_tolerance): finish facing the goal heading.
         with self.lock:
-            need_turn = abs(angle_diff(self.yaw, gyaw)) > 0.25
-        if need_turn and not turn_to(gyaw):
+            final = angle_diff(self.yaw, gyaw)
+        if abs(final) > m.goal_yaw_tolerance and not rotate(final):
             goal_handle.canceled()
             return NavigateToPose.Result()
         goal_handle.succeed()

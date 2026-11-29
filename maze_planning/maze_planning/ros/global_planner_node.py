@@ -59,12 +59,16 @@ class GlobalPlannerNode(Node):
         self.allow_unknown = p('allow_unknown', False).value
         self.blocked_threshold = p('blocked_threshold', 99).value
 
+        d = TimeModel()   # defaults, overridden by config/global_planner.yaml
         tm = TimeModel(
-            cruise_speed=p('cruise_speed', 0.12).value,
-            rotate_speed=p('rotate_speed', 0.8).value,
-            inplace_turn_threshold=p('inplace_turn_threshold', 0.785).value,
-            turn_overhead=p('turn_overhead', 0.5).value,
-            holonomic=p('holonomic', False).value,
+            cruise_speed=p('cruise_speed', d.cruise_speed).value,
+            acceleration=p('acceleration', d.acceleration).value,
+            rotate_speed=p('rotate_speed', d.rotate_speed).value,
+            angular_acceleration=p('angular_acceleration', d.angular_acceleration).value,
+            inplace_turn_threshold=p('inplace_turn_threshold', d.inplace_turn_threshold).value,
+            turn_overhead=p('turn_overhead', d.turn_overhead).value,
+            goal_yaw_tolerance=p('goal_yaw_tolerance', d.goal_yaw_tolerance).value,
+            holonomic=p('holonomic', d.holonomic).value,
             pick_time=p('pick_time', 20.0).value,
             place_time=p('place_time', 8.0).value)
         self.config = PlannerConfig(

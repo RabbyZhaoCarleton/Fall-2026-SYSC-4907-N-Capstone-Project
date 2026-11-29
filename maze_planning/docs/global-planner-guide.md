@@ -93,11 +93,11 @@ Example plan (three-exit maze, six objects, capacity 1):
 
 ```
 #  trip action              what          goal (x, y, yaw)        dist    time  starts
-1  0    NAVIGATE_TO_PICKUP  obj_4         ( 0.28, -0.22,  -82)   0.00m    2.3s    0.0s
-2  0    PICK                obj_4         ( 0.28, -0.22,  -82)   0.00m   20.0s    2.3s
-3  0    NAVIGATE_TO_EXIT    exit_A        ( 1.88, -0.22,  119)   6.56m   67.2s   22.3s
-4  0    PLACE               obj_4>exit_A  ( 1.88, -0.22,  119)   0.00m    8.0s   89.4s
-5  1    NAVIGATE_TO_PICKUP  obj_6         ...
+1  0    NAVIGATE_TO_PICKUP  obj_3         ( 0.28, -0.22,  -45)   0.00m    1.4s    0.0s
+2  0    PICK                obj_3         ( 0.28, -0.22,  -45)   0.00m   20.0s    1.4s
+3  0    NAVIGATE_TO_EXIT    exit_C        ( 1.88, -2.77, -119)   7.67m   46.5s   21.4s
+4  0    PLACE               obj_3>exit_C  ( 1.88, -2.77, -119)   0.00m    8.0s   67.9s
+5  1    NAVIGATE_TO_PICKUP  obj_1         ...
 ```
 
 ### Mission sequence
@@ -156,11 +156,19 @@ One search gives the routes to *all* other places, so with 10 places that's 10
 searches instead of 90 calls to Nav2. Each route is then straightened (string
 pulling) and timed:
 
-    time = length / cruise_speed + Σ over sharp turns (|angle| / rotate_speed + overhead)
+    time = Σ over straight runs  (speed up to cruise_speed, cruise, slow down to a stop)
+         + Σ over sharp turns    (speed up to rotate_speed, turn, slow down, + settling)
+
+    rest-to-rest time for a distance d (top speed v, acceleration a):
+        d ≥ v²/a:  d/v + v/a      (e.g. 1 m at 0.3 m/s, 0.5 m/s²: 3.33 s + 0.6 s)
+        d < v²/a:  2·√(d/a)       (too short to reach top speed)
 
 Turns sharper than 45° are made in place, as Nav2's rotation shim controller
-does. This turn cost is why the plan is *time*-optimal, not just shortest: a
-route with many U-turns costs more than its length suggests.
+does. The robot has to stop for each one, so the straight runs between them
+each pay the speed-up and slow-down. In a maze of 0.5 m cells, at 0.3 m/s, the
+stops and turns are roughly 45% of the driving time. That is why the plan is
+*time*-optimal, not just shortest: a route with many corners costs more than its
+length suggests.
 
 Why Dijkstra and not A*? A* is faster for **one** goal, because its heuristic
 aims at that goal. Here every search needs **several** goals at once, and
@@ -194,7 +202,7 @@ Every trip is entrance → exit → back to the entrance, except the **last**,
 which doesn't come back. The sum of all the round trips is the same in any
 order, so the only saving available is the last return drive. The optimal plan
 therefore delivers to the **exit farthest from the entrance last**. In the
-three-exit maze, exit C (about 84 s from the entrance) gets one of its objects
+three-exit maze, exit C (about 48 s from the entrance) gets one of its objects
 last. Small differences between pickup poses decide the rest. With capacity
 2 or more, the solver also groups objects for the same exit, or nearby exits,
 into one trip.
@@ -208,7 +216,9 @@ its goal pose and estimated duration and start time.
 | Parameter | Default | Tune by |
 |---|---|---|
 | `capacity` | 1 | Objects carried at once. The code supports more. |
-| `cruise_speed`, `rotate_speed`, `turn_overhead` | 0.12 m/s, 0.8 rad/s, 0.5 s | Compare the task manager's `estimated … took …` log lines on the real robot. |
+| `cruise_speed`, `acceleration` | 0.3 m/s, 0.5 m/s² | The team's chosen cruising speed for the mecanum chassis; the acceleration is assumed. Measure both. |
+| `rotate_speed`, `angular_acceleration`, `turn_overhead` | 1.5 rad/s, 2.5 rad/s², 0.3 s | Assumed: wheels at 0.3 m/s with wheel centres about 20 cm apart both ways (ω = v / (lx + ly)). Measure on the robot. |
+| all of the above | | Compare the task manager's `estimated … took …` log lines on the real robot. |
 | `pick_time`, `place_time` | 20 s, 8 s | Measure the arm. With objects at the entrance these don't change the order, only the estimates. |
 | `pickup_standoff`, `exit_standoff` | 0.20 m, 0.25 m | Measure from the arm's reach once it arrives (proposal 2.3.4 pre-grasp distance). |
 | `cost_travel_multiplier` | 2.0 | Keep it equal to Nav2's planner setting. |
@@ -258,7 +268,7 @@ ros2 service call /mock_task_manager/start std_srvs/srv/Trigger   # if started w
 ```bash
 cd ~/ros2_ws/src/capstone/maze_planning && python3 -m pytest -q test
 ```
-There are 93 tests. They cover the grid, the search, the time model, the
+There are 96 tests. They cover the grid, the search, the time model, the
 solver (checked against brute force for capacities 1 to 3), and whole plans on
 the Gazebo maze and on 20 random mazes. The random-maze tests are proposal test
 4.2.5: "time-optimal route in 100% of layouts".
@@ -270,7 +280,7 @@ the Gazebo maze and on 20 random mazes. The random-maze tests are proposal test
 | FR-5: route to target exits using A* | Order from the global planner. Nav2 (Smac A*) drives each leg. |
 | FR-7, FR-9: right exit; continue until all are delivered | Plans every `WAITING`/`CARRIED` object to its `exit_id`, and replans until `NOTHING_TO_DO`. |
 | FR-10: GUI shows the planned path | `/delivery/plan_path` and `/delivery/plan_markers` |
-| NFR-4: full task within 30 min | `total_time` estimates it before starting (about 16 min for six objects in the 3 m maze). |
+| NFR-4: full task within 30 min | `total_time` estimates it before starting (about 10 min for six objects in the 3 m maze). |
 | 2.7 / 4.2.5: optimal route in 100% of random layouts | Exact solver, checked against brute force in the tests and in `--benchmark` |
 | 2.7: later deliveries faster than the first | The task manager logs every trip time and the first-trip vs later-trips mean. |
 | NFR-9: modular | Core has no ROS. Plain messages. Capacity, speeds and standoffs are parameters. |

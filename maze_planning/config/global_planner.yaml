@@ -33,11 +33,16 @@ global_planner:
     smoothing_max_kappa: 0.9            # 0..1; straightened routes may not pass cells costlier than this
 
     # ---------------------------------------------------------- time model
+    # The real robot: 4WD mecanum chassis, Cytron MDD10A drivers, 3S 11.1 V LiPo.
     # Tune these from the "estimated ... took ..." lines the task manager logs.
-    cruise_speed: 0.12                  # m/s average driving speed (nav2_maze.yaml max_vel_x: 0.15)
-    rotate_speed: 0.8                   # rad/s average in-place turning speed (max_vel_theta: 1.0)
+    # Values marked (assumed) have not been measured yet.
+    cruise_speed: 0.3                   # m/s top speed on straight runs (team's chosen cruising speed)
+    acceleration: 0.5                   # m/s^2 speeding up / slowing down (assumed: 0.6 s to reach 0.3 m/s)
+    rotate_speed: 1.5                   # rad/s in-place turning (assumed: 0.3 m/s wheels / (lx + ly = 0.2 m))
+    angular_acceleration: 2.5           # rad/s^2 (assumed: 0.5 m/s^2 / 0.2 m)
     inplace_turn_threshold: 0.785       # rad; sharper turns are made in place (rotation shim: 0.785)
-    turn_overhead: 0.5                  # s lost per in-place turn (stop, settle)
+    turn_overhead: 0.3                  # s lost per in-place turn (settling; assumed)
+    goal_yaw_tolerance: 0.25            # rad; Nav2's yaw_goal_tolerance
     holonomic: false                    # true once Nav2 drives the mecanum base sideways (max_vel_y > 0)
     pick_time: 20.0                     # s per pickup (visual servoing + grasp + check), measure on the robot
     place_time: 8.0                     # s per drop-off

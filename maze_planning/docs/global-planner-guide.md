@@ -299,6 +299,17 @@ the Gazebo maze and on 20 random mazes. The random-maze tests are proposal test
    `mock_task_manager_node.py` is a working template for all of this.
 3. Set `pick_time`, `place_time`, the standoffs and the speeds from measurements.
 
+**SLAM and Nav2 settings.** This branch includes three changes from
+`fix/slam-nav-doorway-stall`: the SLAM scan-matching fix, Nav2's
+`rotate_to_goal_heading` and inflation changes, and explore_lite patch 0006.
+Without the SLAM fix, the Gazebo simulation drifted up to 54 cm. The costmap then
+filled with "ghost" walls, and the robot got stuck spinning and backing up.
+With it, the error stayed under 3 cm.
+
+In Gazebo, SLAM's `map` frame starts at the robot's spawn point, not at the maze
+corner. So `sim_delivery.launch.py` tells the mock task manager the spawn
+position (`map_origin_in_world_x/y`), and it converts the scenario's coordinates.
+
 **Nav2 planner choice.** With `maze_navigation/config/nav2_maze.yaml` as it is
 (NavFn, `use_astar: false`, `allow_unknown: true`), a check against a real
 Nav2 `planner_server` got NavFn's "Failed to create a plan from potential"

@@ -158,10 +158,13 @@ class GlobalPlannerNode(Node):
         stamp = self.get_clock().now().to_msg()
         self.last_plan = plan_to_msg(result, self.plan_id, self.global_frame, stamp)
         self.plan_pub.publish(self.last_plan)
-        self.path_pub.publish(plan_to_path(result, self.global_frame, stamp))
+        # The route and markers are stamped 0 ("latest"), so RViz shows them whether
+        # it runs on sim time or not; they are in the fixed map frame anyway.
+        zero = Time().to_msg()
+        self.path_pub.publish(plan_to_path(result, self.global_frame, zero))
         objects = tasks_from_objects(self.objects_msg) if self.objects_msg else []
         exits = exits_from_msg(self.exits_msg) if self.exits_msg else []
-        self.marker_pub.publish(plan_markers(result, objects, exits, self.global_frame, stamp))
+        self.marker_pub.publish(plan_markers(result, objects, exits, self.global_frame, zero))
 
         log = self.get_logger().warn if result.status == NO_PLAN else self.get_logger().info
         log(f'Plan {self.plan_id}: {result.message} (planned in {result.planning_time:.2f} s)')

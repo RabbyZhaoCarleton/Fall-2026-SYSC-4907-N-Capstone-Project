@@ -59,14 +59,22 @@ def nodes(context):
                 **passthrough,
             }.items(),
         ),
+        # These two nodes run on the normal (wall) clock even in Gazebo: they only
+        # stamp messages and ask TF for the *latest* robot pose, so they do not need
+        # sim time, and subscribing to /clock (hundreds of messages a second) costs
+        # a Python node about 15-20 % of a CPU core that Gazebo and Nav2 need.
         Node(package='maze_planning', executable='global_planner', name='global_planner',
              output='screen',
              parameters=[os.path.join(share, 'config', 'global_planner.yaml'),
-                         {'use_sim_time': True, 'capacity': capacity}]),
+                         {'use_sim_time': False, 'capacity': capacity}]),
         Node(package='maze_planning', executable='mock_task_manager', name='mock_task_manager',
              output='screen',
-             parameters=[{'use_sim_time': True, 'scenario_file': scenario,
-                          'exits_source': 'explore', 'start_on': 'explore_done'}]),
+             # SLAM's map starts at the spawn point, so tell the task manager where
+             # that is to convert the scenario's world coordinates into the map frame.
+             parameters=[{'use_sim_time': False, 'scenario_file': scenario,
+                          'exits_source': 'explore', 'start_on': 'explore_done',
+                          'map_origin_in_world_x': float(start['x']),
+                          'map_origin_in_world_y': float(start['y'])}]),
     ]
 
 

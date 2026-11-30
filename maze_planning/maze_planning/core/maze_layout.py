@@ -85,12 +85,12 @@ def load_layout(path, cell=CELL):
         return parse_layout(f.read(), cell)
 
 
-def layout_costmap(layout, resolution=0.05, robot_radius=0.11, inflation_radius=0.2,
-                   cost_scaling_factor=5.0, margin=0.5):
+def layout_costmap(layout, resolution=0.05, robot_radius=0.11, inflation_radius=0.25,
+                   cost_scaling_factor=3.0, margin=0.5):
     """Costmap (as a CostGrid plus the raw values) of a fully explored maze.
 
     Mirrors Nav2's inflation layer (nav2_maze.yaml: robot_radius 0.11,
-    inflation_radius 0.2, cost_scaling_factor 5.0):
+    inflation_radius 0.25, cost_scaling_factor 3.0):
         distance to wall <= robot_radius:   99 (inscribed)
         up to inflation_radius:             98 * exp(-factor * (d - robot_radius))
         further:                            0

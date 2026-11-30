@@ -49,7 +49,6 @@ from maze_interfaces.srv import GetDeliveryPlan
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
@@ -88,6 +87,12 @@ class MockTaskManager(Node):
         self.nav_retries = p('nav_retries', 1).value
         self.nav_timeout = p('nav_timeout', 180.0).value
         self.exit_wait_timeout = p('exit_wait_timeout', 30.0).value
+        # The scenario file is in maze (Gazebo world) coordinates. SLAM's map frame
+        # starts where the robot started, so in Gazebo map = world - spawn
+        # position (the robot spawns facing +x). sim_delivery.launch.py sets
+        # these to the spawn position; the lightweight sim's map is the world (0, 0).
+        self.map_origin_x = p('map_origin_in_world_x', 0.0).value
+        self.map_origin_y = p('map_origin_in_world_y', 0.0).value
 
         if not scenario_file:
             raise RuntimeError('scenario_file parameter is required')
@@ -120,7 +125,7 @@ class MockTaskManager(Node):
 
         if self.exits_source == 'scenario':
             for eid, e in self.scenario['exits'].items():
-                self.exits[eid] = (float(e['x']), float(e['y']))
+                self.exits[eid] = self.to_map(e['x'], e['y'])
             self.publish_exits()
         if self.start_on == 'immediately':
             self.start_event.set()
@@ -128,6 +133,10 @@ class MockTaskManager(Node):
         self.say(f'Waiting to start ({self.start_on}).')
         self.thread = threading.Thread(target=self.run_mission, daemon=True)
         self.thread.start()
+
+    def to_map(self, x, y):
+        """Scenario (maze / Gazebo world) coordinates -> map frame."""
+        return float(x) - self.map_origin_x, float(y) - self.map_origin_y
 
     # ---------------------------------------------------- inputs
     def on_start(self, request, response):
@@ -155,7 +164,8 @@ class MockTaskManager(Node):
             x, y = f.centroid.x, f.centroid.y
             best, best_d = None, self.exit_match_radius
             for eid, e in truth.items():
-                d = math.hypot(x - e['x'], y - e['y'])
+                ex, ey = self.to_map(e['x'], e['y'])
+                d = math.hypot(x - ex, y - ey)
                 if d < best_d:
                     best, best_d = eid, d
             if best is None:
@@ -213,7 +223,9 @@ class MockTaskManager(Node):
             return False
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = self.frame
-        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        # stamp left at 0: "use the latest transform". The goal is already in the
+        # map frame, and this node may run on a different clock than Nav2 (see
+        # sim_delivery.launch.py).
         goal.pose.pose = pose
         send = self.nav_client.send_goal_async(goal)
         if not wait_future(send, 10.0) or not send.result().accepted:
@@ -254,7 +266,8 @@ class MockTaskManager(Node):
 
         classes = self.scenario['classes']
         for o in self.scenario['objects']:
-            pose = Pose(position=Point(x=float(o['x']), y=float(o['y'])))
+            ox, oy = self.to_map(o['x'], o['y'])
+            pose = Pose(position=Point(x=ox, y=oy))
             pose.orientation.w = 1.0
             self.objects.append(DeliveryObject(id=o['id'], object_class=o['class'],
                                                exit_id=classes[o['class']], pose=pose,
@@ -328,10 +341,12 @@ class MockTaskManager(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = MockTaskManager()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
+    # A single-threaded executor is enough: the mission runs in its own thread and
+    # only waits for futures, which this executor completes. (rclpy's
+    # MultiThreadedExecutor with an action client keeps a CPU core busy even
+    # while idle, which slows the whole simulation down.)
     try:
-        executor.spin()
+        rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:

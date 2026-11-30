@@ -90,8 +90,8 @@ class FakeWorld(Node):
         self.grid, values, info = layout_costmap(
             self.layout, resolution=p('resolution', 0.05).value,
             robot_radius=p('robot_radius', 0.11).value,
-            inflation_radius=p('inflation_radius', 0.2).value,
-            cost_scaling_factor=p('cost_scaling_factor', 5.0).value)
+            inflation_radius=p('inflation_radius', 0.25).value,
+            cost_scaling_factor=p('cost_scaling_factor', 3.0).value)
         self.costmap_msg = self._grid_msg(values, info)
         # The SLAM map: walls and free space only, no inflation.
         self.map_msg = self._grid_msg(

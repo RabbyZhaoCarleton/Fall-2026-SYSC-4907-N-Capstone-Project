@@ -1,0 +1,54 @@
+# The maze of the project proposal (sections 1.2, 2.3.1, 2.3.6 and Figure 1):
+# a 5 m x 5 m maze of 0.5 m cells with 25-35 cm walls, loops and dead ends,
+# the entrance in the lower-left corner where the objects wait, and three exits,
+# one per object class, each with a collection bin.
+#
+#   maze_experiments config create proposal_5x5.yaml
+#   maze_experiments run "Proposal 5x5" --cpus 6 --memory 8G
+#
+# Each maze folder also gets scenario.yaml, the delivery mission for the global
+# planner:
+#   ros2 run maze_planning plan_offline --layout <maze>/layout.txt \
+#       --scenario <maze>/scenario.yaml --svg plan.svg
+#
+# Proposal 4.2 tests 4 and 5 call for at least 20 random layouts: mazes: 20.
+name: Proposal 5x5
+description: Proposal maze, 20 random layouts, entrance + 3 exits with bins.
+robot_profile: burger
+
+run_limits:
+  sim_timeout_s: 1800       # NFR-4: the whole task within 30 minutes
+  startup_timeout_s: 120
+  stall_window_s: 120
+  stall_min_area_m2: 0.05
+  stall_min_move_m: 0.25
+  retries: 2
+  min_rtf: 0.8
+
+recording:
+  profile: full
+  retention: all
+
+analysis:
+  exit_match_tolerance_m: null
+
+maze_sets:
+  - name: proposal-5x5
+    maze:
+      width: 5.0
+      length: 5.0
+      corridor_width: 0.48        # 0.5 m cells; proposal minimum is 0.25 m
+      wall_thickness: 0.02
+      wall_height: 0.25           # each wall random between 0.25 and 0.35 m
+      wall_height_max: 0.35
+      exits: 3                    # must equal the number of object_classes
+      min_exit_separation: 3      # cells along the outer wall, also from the entrance
+      start: fixed
+      start_cell: [0, 9]          # lower-left cell (row 0 is the top), as in Figure 1
+      entrance_opening: true      # the entrance is open in the outer wall
+      loop_fraction: 0.1          # some loops as well as dead ends (proposal 4.2)
+      object_classes: [red_cube, blue_cylinder, green_prism]
+      objects_per_class: 2
+    mazes: 20
+    repeats: 1
+    seed: 1

@@ -81,17 +81,22 @@ def _fmt_value(v):
     return str(v)
 
 
+# Maze parameters whose value is itself a list (not a sweep).
+LIST_PARAMS = ('start_cell', 'object_classes')
+
+
 def expand_sets(config):
     """Sweeps (FR3): a maze parameter given as a list becomes one set per value.
 
-    Lists in several parameters expand into every combination. start_cell is
-    a list by nature; it sweeps only when given as a list of lists.
+    Lists in several parameters expand into every combination. start_cell and
+    object_classes are lists by nature; they sweep only when given as a list
+    of lists.
     """
     out = []
     for s in config['maze_sets']:
         maze = s['maze']
         sweep_keys = [k for k, v in maze.items()
-                      if isinstance(v, list) and (k != 'start_cell' or
+                      if isinstance(v, list) and (k not in LIST_PARAMS or
                                                   (v and isinstance(v[0], list)))]
         if not sweep_keys:
             out.append({**s, 'sweep': {}})

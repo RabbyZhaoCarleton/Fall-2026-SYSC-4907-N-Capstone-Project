@@ -527,6 +527,35 @@ layout reproduces identical walls only for that geometry. Other geometries get t
 their layout comment says so. The working tree of `maze_sim/scripts/make_maze.py` also adds a layout argument
 and `-o` (not committed), which is what makes `make_maze.py <layout>` work.
 
+### Mission features from the proposal
+
+Four optional parameters model the mission in the project proposal (1.2, 2.3.1, 2.3.4, 2.3.6). They are
+off by default, and only draw random numbers when on and after everything above, so a configuration without
+them gives byte-identical mazes, and existing sets regenerate unchanged.
+
+*   **Entrance (`entrance_opening`).** The start cell's outer wall is opened as the entrance, on a random
+    outer side if the start is a corner. It is reserved before the exits are picked, so the exits keep
+    `min_exit_separation` from it and the blank-row rule holds. `max_exits(..., entrance=True)` fixes the
+    entrance as the first opening of the greedy packing, which is exact for a fixed first opening (tested
+    against brute force on small grids), and takes the worst of a corner's two sides. `exit_limit` is the
+    count `validate` checks; with a random start it takes the worst boundary cell. `maze.json` records the
+    entrance; Module E does not count a detected entrance as a false exit, and reports `entrance_detected`.
+*   **Classes, bins and objects (`object_classes`, `objects_per_class`).** One exit per class (the
+    proposal's rule that the number of exits equals the number of object categories), assigned in random
+    order. Behind each exit, in the out-of-bounds area, is a bin 0.10 m tall: lower than the lidar, so the
+    stack's lidar exit detection still sees the opening, while the camera can find the bin. A sign panel in
+    the class colour faces the maze; its text (`EXIT A`, ...) is in `maze.json`, since Gazebo draws no text
+    without textures. The drop point is 5 cm inside the exit (proposal 2.3.4). The objects stand on a ring
+    just outside the robot's footprint in the start cell, interleaved by class, and are visual only, so they
+    never block exploration. `scenario.yaml` gives the mission in `maze_planning`'s scenario format.
+*   **Wall heights (`wall_height_max`).** Each wall box gets its own height, uniform in
+    `[wall_height, wall_height_max]`, from a generator seeded with `wall-heights:<seed>` so the maze's own
+    random numbers are untouched. `maze.json` lists them in `walls.heights`, in the order of `walls.boxes`.
+
+`validate` warns when a maze breaks the proposal's physical maze (corridors under 0.25 m, walls outside
+0.25–0.35 m) and reports errors for an entrance in an inner cell, exits ≠ classes, repeated classes, more
+objects than fit in the start cell, and bins the profile's lidar would see.
+
 ## Module D: data and provenance
 
 *   **Self-contained (DR4).** Paths inside an experiment are relative, and the configuration is copied in.

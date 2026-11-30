@@ -409,8 +409,10 @@ class ConfigEditor(QDialog):
         i = self.current_set
         s = self.data['maze_sets'][i]
         try:
-            params = MazeParams.from_dict({k: self._first(v) if k != 'start_cell' else v
-                                           for k, v in s['maze'].items()})
+            params = MazeParams.from_dict(
+                {k: v if k in configuration.LIST_PARAMS and not
+                 (v and isinstance(v[0], list)) else self._first(v)
+                 for k, v in s['maze'].items()})
             from ..mazegen.params import validate
             errors, _ = validate(params, prof)
             if errors:
@@ -425,13 +427,12 @@ class ConfigEditor(QDialog):
             side = max(min(self.preview.width(), self.preview.height(), 420) - 6, 200)
             self.preview.setPixmap(pix.scaled(side, side, Qt.KeepAspectRatio,
                                               Qt.SmoothTransformation))
-            from ..mazegen.params import max_exits
-            limit = max_exits(params.columns, params.rows, params.min_exit_separation,
-                              tuple(params.start_cell) if params.start == 'fixed' else (0, 0),
-                              params.allow_exit_in_start_cell)
+            from ..mazegen.params import exit_limit
+            limit = exit_limit(params)
             self.exit_max.setText(f'{params.columns} x {params.rows} cells; at most {limit} exits')
             self.preview_note.setText(f'Maze 0 of this set (seed {maze.seed}). Black walls, green '
-                                      f'exits, blue start.')
+                                      f'exits (class colours with bins), blue start and '
+                                      f'entrance.')
         except Exception as exc:
             self.preview.setPixmap(QPixmap())
             self.preview.setText('No preview')

@@ -485,9 +485,20 @@ Maze parameters, under `maze_sets[].maze`:
 | `start` | `fixed` | `fixed` or `random`. |
 | `start_cell` | `[0, 0]` | Column and row of the start cell. |
 | `loop_fraction` | 0.0 | Share of inner walls removed to make loops (AR11). |
+| `entrance_opening` | false | Open the start cell's outer wall as the maze entrance (proposal Figure 1). The start cell must touch the outer wall; with `start: random` a random boundary cell is used. Exits keep `min_exit_separation` from the entrance too. Not offered by the editor. |
+| `object_classes` | `[]` | Object classes, e.g. `[red_cube, blue_cylinder, green_prism]`. Each gets its own exit with a bin and a sign, so `exits` must equal the number of classes (proposal 2.3.1). Also writes `scenario.yaml` for the global planner. Not offered by the editor. |
+| `objects_per_class` | 1 | Objects of each class waiting around the robot in the start cell. Only with `object_classes`. |
+| `wall_height_max` | 0.0 | Above `wall_height`, every wall gets its own random height between the two (proposal 2.3.6: 25–35 cm). |
 
-*   A sweep is a list value, for example `exits: [1, 2, 3, 4]`. `start_cell` sweeps
-    only as a list of cells, for example `[[0, 0], [4, 4]]`.
+*   A sweep is a list value, for example `exits: [1, 2, 3, 4]`. `start_cell` and
+    `object_classes` sweep only as a list of lists, for example `[[0, 0], [4, 4]]`.
+*   With `object_classes`, the world has a bin behind each exit (below the lidar,
+    so the scan still sees the opening) with a sign in the class colour facing
+    the maze, and the objects as visual-only shapes (the robot and lidar pass
+    through them). Gazebo shows no text or QR code; the sign's text (`EXIT A`,
+    ...) is in `maze.json`. The preview colours each exit by its class and
+    draws the entrance as a dashed blue bar.
+*   Mazes without these keys are generated exactly as before.
 *   An unknown key under `maze` is an error. Other unknown keys are not used.
 *   A stack parameter path is absolute, or relative to the YAML file. The file is
     copied into the configuration.

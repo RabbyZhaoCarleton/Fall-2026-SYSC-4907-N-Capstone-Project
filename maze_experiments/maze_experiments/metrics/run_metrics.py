@@ -350,6 +350,16 @@ def compute(ex, meta, record, profile_radius, tolerance=None):
     detected_world = [tuple(p) for p in transform_points(origin, final_detected)] \
         if final_detected else []
     pairs, missed, false = match_exits(true_exits, detected_world, tolerance)
+    # An open entrance (entrance_opening) is a real gap in the outer wall, so the
+    # lidar exit detector may report it. It is not an exit, but not a mistake in
+    # what the lidar saw either: count it apart instead of as a false exit.
+    entrance_detected = False
+    if meta.get('entrance'):
+        ex_, ey_ = meta['entrance']['gap_centre']
+        at_entrance = [j for j in false if math.hypot(detected_world[j][0] - ex_,
+                                                      detected_world[j][1] - ey_) <= tolerance]
+        entrance_detected = bool(at_entrance)
+        false = [j for j in false if j not in at_entrance]
     matches = []
     for i, j, d in pairs:
         first = None
@@ -377,6 +387,8 @@ def compute(ex, meta, record, profile_radius, tolerance=None):
                         for i in missed],
         'false_list': [[round(v, 3) for v in detected_world[j]] for j in false],
     }
+    if meta.get('entrance'):
+        m['exits']['entrance_detected'] = entrance_detected
     # ---- mapping
     if ex.final_map is not None:
         prec, rec, occ = wall_precision_recall(ex.final_map, origin, meta)

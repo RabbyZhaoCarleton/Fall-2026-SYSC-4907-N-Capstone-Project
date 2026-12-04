@@ -1,0 +1,584 @@
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+index e67fb40..21f0188 100644
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -126,7 +126,8 @@ private:
+    * @brief Let go of the committed frontier if it is a known maze exit.
+    * @return true if the robot is no longer committed
+    */
+-  bool leaveForExit(const frontier_exploration::Frontier& current);
++  bool leaveForExit(const frontier_exploration::Frontier& current,
++                    const std::vector<frontier_exploration::Frontier>& frontiers);
+   /**
+    * @brief Once the robot is near the committed frontier, time how long the
+    * map around it goes without growing. Long enough, and nothing there is
+@@ -152,7 +153,15 @@ private:
+   bool continueCommitment(
+       const std::vector<frontier_exploration::Frontier>& frontiers,
+       const geometry_msgs::msg::Point& robot);
+-  void commitTo(const frontier_exploration::Frontier& frontier);
++  void commitTo(const frontier_exploration::Frontier& frontier,
++                const std::vector<frontier_exploration::Frontier>& frontiers);
++  /**
++   * @brief Log exits and exit candidates that more than one frontier now lies
++   * near (a frontier that split, or a new one beside it), and which keeps it.
++   */
++  void reportSplits(const std::vector<frontier_exploration::Frontier>& frontiers);
++  /** @brief Move the committed entry along with its frontier; log if that ends a candidate. */
++  void trackCommitted();
+   /** @brief Stop pursuing the committed frontier: postpone or abandon it. */
+   void giveUp(const std::string& reason, const geometry_msgs::msg::Point& robot);
+   /** @brief Postpone the committed frontier, or abandon it after too many attempts. */
+diff --git a/explore/include/explore/frontier_memory.h b/explore/include/explore/frontier_memory.h
+index 29468d7..80a3ff5 100644
+--- a/explore/include/explore/frontier_memory.h
++++ b/explore/include/explore/frontier_memory.h
+@@ -37,6 +37,15 @@ public:
+     int attempts;
+     // robot positions from which the lidar saw the frontier open to the outside
+     std::vector<geometry_msgs::msg::Point> exit_views;
++    // more than one frontier lay near it at the last search (see noteSplits())
++    bool split{false};
++  };
++
++  /** @brief An exit or exit candidate that more than one frontier lies near. */
++  struct Split {
++    std::size_t index;                ///< the entry
++    std::size_t kept;                 ///< frontier (index in the search) it stays with
++    std::vector<std::size_t> others;  ///< the other frontiers near it, judged on their own
+   };
+ 
+   /** @brief What observe() did. */
+@@ -71,29 +80,139 @@ public:
+     return std::hypot(a.x - b.x, a.y - b.y);
+   }
+ 
++  /** @brief True if @p a and @p b are the same frontier from one search. */
++  static bool same(const frontier_exploration::Frontier& a,
++                   const frontier_exploration::Frontier& b)
++  {
++    return a.centroid.x == b.centroid.x && a.centroid.y == b.centroid.y &&
++           a.points.size() == b.points.size();
++  }
++
+   /**
+-   * @brief State of a frontier. If it matches several remembered frontiers,
+-   * the most restrictive state wins (exit, abandoned, exit candidate, postponed).
++   * @brief The frontier, among @p all found in one search, that a remembered
++   * @p point belongs to: of the frontiers within the match radius of it (by
++   * centre or by any cell), the one whose centre is closest. all.size() if none.
++   *
++   * When a frontier splits into pieces, or a new frontier forms beside it, its
++   * memory (state, attempts, lidar looks) stays with one piece only. The
++   * others are frontiers in their own right and are judged on their own: a
++   * neighbour of an exit no longer counts as an exit itself. A single frontier
++   * that has grown over a remembered point still takes it over.
+    */
+-  State state(const frontier_exploration::Frontier& frontier) const
++  std::size_t claimant(const geometry_msgs::msg::Point& point,
++                       const std::vector<frontier_exploration::Frontier>& all) const
++  {
++    std::size_t best = all.size();
++    double best_distance = 0.0;
++    for (std::size_t i = 0; i < all.size(); ++i) {
++      if (!matches(all[i], point, match_radius_)) {
++        continue;
++      }
++      double d = distance(all[i].centroid, point);
++      if (best == all.size() || d < best_distance) {
++        best = i;
++        best_distance = d;
++      }
++    }
++    return best;
++  }
++
++  /** @brief True if the entry at @p index belongs to @p frontier (see claimant()). */
++  bool claims(const frontier_exploration::Frontier& frontier,
++              const std::vector<frontier_exploration::Frontier>& all,
++              std::size_t index) const
++  {
++    std::size_t c = claimant(entries_[index].point, all);
++    return c < all.size() && same(all[c], frontier);
++  }
++
++  /**
++   * @brief State of @p frontier, one of @p all found in the same search. If
++   * several remembered frontiers belong to it (it grew over them), the most
++   * restrictive state wins (exit, abandoned, exit candidate, postponed).
++   */
++  State state(const frontier_exploration::Frontier& frontier,
++              const std::vector<frontier_exploration::Frontier>& all) const
+   {
+     State result = State::OPEN;
+-    for (const auto& entry : entries_) {
+-      if (matches(frontier, entry.point, match_radius_) &&
+-          rank(entry.state) > rank(result)) {
+-        result = entry.state;
++    for (std::size_t i = 0; i < entries_.size(); ++i) {
++      if (rank(entries_[i].state) > rank(result) && claims(frontier, all, i)) {
++        result = entries_[i].state;
+       }
+     }
+     return result;
+   }
+ 
++  /** @brief State of @p frontier when it is the only one found. */
++  State state(const frontier_exploration::Frontier& frontier) const
++  {
++    return state(frontier, {frontier});
++  }
++
+   /**
+-   * @brief Count one more attempt at @p frontier.
++   * @brief Index of the entry of @p frontier, one of @p all found in the same
++   * search: of the entries that belong to it, the one nearest its centre.
++   * size() if none.
++   */
++  std::size_t record(const frontier_exploration::Frontier& frontier,
++                     const std::vector<frontier_exploration::Frontier>& all) const
++  {
++    std::size_t best = entries_.size();
++    double best_distance = 0.0;
++    for (std::size_t i = 0; i < entries_.size(); ++i) {
++      if (!claims(frontier, all, i)) {
++        continue;
++      }
++      double d = distance(entries_[i].point, frontier.centroid);
++      if (best == entries_.size() || d < best_distance) {
++        best = i;
++        best_distance = d;
++      }
++    }
++    return best;
++  }
++
++  /**
++   * @brief Find the exits and exit candidates that more than one frontier now
++   * lies near, for example a frontier that split as the map grew. Each stays
++   * with its claimant(); the others start without its state.
++   * @return Those not already reported at the previous search.
++   */
++  std::vector<Split> noteSplits(const std::vector<frontier_exploration::Frontier>& all)
++  {
++    std::vector<Split> splits;
++    for (std::size_t i = 0; i < entries_.size(); ++i) {
++      Entry& entry = entries_[i];
++      if (entry.state != State::EXIT && entry.state != State::EXIT_CANDIDATE) {
++        entry.split = false;
++        continue;
++      }
++      std::size_t kept = claimant(entry.point, all);
++      std::vector<std::size_t> others;
++      for (std::size_t j = 0; j < all.size(); ++j) {
++        if (j != kept && matches(all[j], entry.point, match_radius_)) {
++          others.push_back(j);
++        }
++      }
++      if (others.empty()) {
++        entry.split = false;
++      } else if (!entry.split) {
++        entry.split = true;
++        splits.push_back(Split{i, kept, others});
++      }
++    }
++    return splits;
++  }
++
++  /**
++   * @brief Count one more attempt at @p frontier, one of @p all found in the
++   * same search.
+    * @return Index of its entry, for the setters below.
+    */
+-  std::size_t recordAttempt(const frontier_exploration::Frontier& frontier)
++  std::size_t recordAttempt(const frontier_exploration::Frontier& frontier,
++                            const std::vector<frontier_exploration::Frontier>& all)
+   {
+-    std::size_t index = find(frontier);
++    std::size_t index = record(frontier, all);
+     if (index == entries_.size()) {
+       entries_.push_back(Entry{frontier.centroid, State::OPEN, 0, {}});
+     }
+@@ -104,6 +223,12 @@ public:
+     return index;
+   }
+ 
++  /** @brief recordAttempt() for a frontier that is the only one found. */
++  std::size_t recordAttempt(const frontier_exploration::Frontier& frontier)
++  {
++    return recordAttempt(frontier, {frontier});
++  }
++
+   /**
+    * @brief Record what the lidar showed about @p frontier from @p viewpoint.
+    *
+@@ -115,7 +240,10 @@ public:
+    *
+    * @p all is every frontier found in the same search. The look counts only for
+    * the remembered frontier that @p frontier stands for (see owner()), so a
+-   * neighbouring frontier can neither confirm nor overrule an exit.
++   * neighbouring frontier can neither confirm nor overrule an exit. owner() is
++   * stricter than claimant() (the centre must be within the match radius): a
++   * look through a frontier that has merely grown near an entry must not be
++   * added to that entry.
+    */
+   Observation observe(const frontier_exploration::Frontier& frontier,
+                       const std::vector<frontier_exploration::Frontier>& all,
+@@ -197,24 +325,6 @@ public:
+     return best;
+   }
+ 
+-  /** @brief Index of the entry that matches @p frontier (nearest first), or size() if none. */
+-  std::size_t find(const frontier_exploration::Frontier& frontier) const
+-  {
+-    std::size_t best = entries_.size();
+-    double best_distance = 0.0;
+-    for (std::size_t i = 0; i < entries_.size(); ++i) {
+-      if (!matches(frontier, entries_[i].point, match_radius_)) {
+-        continue;
+-      }
+-      double d = distance(entries_[i].point, frontier.centroid);
+-      if (best == entries_.size() || d < best_distance) {
+-        best = i;
+-        best_distance = d;
+-      }
+-    }
+-    return best;
+-  }
+-
+   double matchRadius() const
+   {
+     return match_radius_;
+@@ -242,18 +352,26 @@ public:
+   /**
+    * @brief Move the remembered point along with its frontier as the map grows.
+    * Lidar looks from before a big move were at whatever was there before, so
+-   * they are dropped.
++   * they are dropped, and an exit candidate left with no looks is an ordinary
++   * frontier again.
++   * @return true if an exit candidate was turned back into an open frontier
+    */
+-  void track(std::size_t index, const geometry_msgs::msg::Point& point)
++  bool track(std::size_t index, const geometry_msgs::msg::Point& point)
+   {
+     Entry& entry = entries_.at(index);
+     if (entry.state == State::EXIT) {
+-      return;
++      return false;
+     }
++    bool reopened = false;
+     if (distance(entry.point, point) > match_radius_) {
+       entry.exit_views.clear();
++      if (entry.state == State::EXIT_CANDIDATE) {
++        entry.state = State::OPEN;
++        reopened = true;
++      }
+     }
+     entry.point = point;
++    return reopened;
+   }
+ 
+   /**
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+index ff9d695..e8ebf02 100644
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -288,7 +288,7 @@ void Explore::visualizeFrontiers(
+     m.points = frontier.points;
+     // blue: open, yellow: exit candidate, orange: postponed, purple: maze
+     // exit, red: abandoned
+-    switch (memory_.state(frontier)) {
++    switch (memory_.state(frontier, frontiers)) {
+       case FrontierMemory::State::EXIT_CANDIDATE:
+         m.color = yellow;
+         break;
+@@ -342,6 +342,7 @@ void Explore::makePlan()
+     RCLCPP_DEBUG(logger_, "frontier %zd cost: %f", i, frontiers[i].cost);
+   }
+ 
++  reportSplits(frontiers);
+   auto no_return_ratios = observeExits(frontiers);
+ 
+   // Stay with the committed frontier while it is still worth pursuing, even
+@@ -366,8 +367,8 @@ void Explore::makePlan()
+   // close decides (see watchForExit), unless the lidar confirms it first.
+   auto pick_open = [&]() {
+     return std::find_if(frontiers.begin(), frontiers.end(),
+-                        [this](const Frontier& f) {
+-                          State state = memory_.state(f);
++                        [this, &frontiers](const Frontier& f) {
++                          State state = memory_.state(f, frontiers);
+                           return state == State::OPEN ||
+                                  state == State::EXIT_CANDIDATE;
+                         });
+@@ -392,7 +393,7 @@ void Explore::makePlan()
+                 "Checking again before stopping found a frontier to explore");
+     finish_check_.reset();
+   }
+-  commitTo(*frontier);
++  commitTo(*frontier, frontiers);
+ }
+ 
+ void Explore::noFrontiersLeft(const char* why,
+@@ -427,8 +428,9 @@ bool Explore::continueCommitment(
+   const Frontier* current = findCommitted(frontiers);
+   if (current) {
+     committed_where_ = current->centroid;
+-    memory_.track(committed_entry_, committed_where_);
+-    if (!settling_ && (leaveForExit(*current) || watchForExit(*current, robot))) {
++    trackCommitted();
++    if (!settling_ &&
++        (leaveForExit(*current, frontiers) || watchForExit(*current, robot))) {
+       return false;
+     }
+   }
+@@ -538,18 +540,16 @@ bool Explore::continueCommitment(
+ const Frontier* Explore::findCommitted(const std::vector<Frontier>& frontiers) const
+ {
+   // The committed frontier moves and changes shape as the map grows, so look
+-  // for it where it was last seen.
+-  for (const auto& f : frontiers) {
+-    if (FrontierMemory::matches(f, committed_where_, memory_.matchRadius())) {
+-      return &f;
+-    }
+-  }
+-  return nullptr;
++  // for it where it was last seen. If it split, follow the piece whose centre
++  // is closest to where it was (see FrontierMemory::claimant()).
++  std::size_t i = memory_.claimant(committed_where_, frontiers);
++  return i < frontiers.size() ? &frontiers[i] : nullptr;
+ }
+ 
+-bool Explore::leaveForExit(const Frontier& current)
++bool Explore::leaveForExit(const Frontier& current,
++                           const std::vector<Frontier>& frontiers)
+ {
+-  if (memory_.state(current) != State::EXIT) {
++  if (memory_.state(current, frontiers) != State::EXIT) {
+     return false;
+   }
+   committed_ = false;
+@@ -561,6 +561,40 @@ bool Explore::leaveForExit(const Frontier& current)
+   return true;
+ }
+ 
++void Explore::reportSplits(const std::vector<Frontier>& frontiers)
++{
++  for (const auto& split : memory_.noteSplits(frontiers)) {
++    const auto& entry = memory_.entries()[split.index];
++    std::string others;
++    for (std::size_t j : split.others) {
++      char where[32];
++      std::snprintf(where, sizeof(where), "%s(%.2f, %.2f)", others.empty() ? "" : ", ",
++                    frontiers[j].centroid.x, frontiers[j].centroid.y);
++      others += where;
++    }
++    const char* what = entry.state == State::EXIT ? "maze exit" : "probable exit";
++    if (split.kept < frontiers.size()) {
++      RCLCPP_INFO(logger_,
++                  "%zu frontiers lie near the %s at (%.2f, %.2f): it stays with the one "
++                  "at (%.2f, %.2f); %s %s judged on %s own",
++                  split.others.size() + 1, what, entry.point.x, entry.point.y,
++                  frontiers[split.kept].centroid.x, frontiers[split.kept].centroid.y,
++                  others.c_str(), split.others.size() == 1 ? "is" : "are",
++                  split.others.size() == 1 ? "its" : "their");
++    }
++  }
++}
++
++void Explore::trackCommitted()
++{
++  if (memory_.track(committed_entry_, committed_where_)) {
++    RCLCPP_INFO(logger_,
++                "Frontier at (%.2f, %.2f) moved away from where the lidar saw it "
++                "open to the outside; it is an ordinary frontier again",
++                committed_where_.x, committed_where_.y);
++  }
++}
++
+ int Explore::countUnknown(const geometry_msgs::msg::Point& center, double radius)
+ {
+   nav2_costmap_2d::Costmap2D* costmap = costmap_client_.getCostmap();
+@@ -756,14 +790,16 @@ void Explore::updateFrontiers()
+ {
+   auto pose = costmap_client_.getRobotPose();
+   auto frontiers = search_.searchFrom(pose.position);
++  reportSplits(frontiers);
+   auto no_return_ratios = observeExits(frontiers);
+   bool replan = false;
+   if (committed_ && !settling_ && !exploring_timer_->is_canceled()) {
+     const Frontier* current = findCommitted(frontiers);
+     if (current) {
+       committed_where_ = current->centroid;
+-      memory_.track(committed_entry_, committed_where_);
+-      replan = leaveForExit(*current) || watchForExit(*current, pose.position);
++      trackCommitted();
++      replan = leaveForExit(*current, frontiers) ||
++               watchForExit(*current, pose.position);
+     }
+   }
+   if (replan) {
+@@ -804,17 +840,16 @@ void Explore::publishFrontiers(const std::vector<Frontier>& frontiers,
+     explore_lite_msgs::msg::Frontier out;
+     out.centroid = f.centroid;
+     out.points = f.points;
+-    out.state = stateToMsg(memory_.state(f));
++    out.state = stateToMsg(memory_.state(f, frontiers));
+     out.cost = f.cost;
+     out.path_distance = f.min_distance;
+     out.no_return_ratio = i < no_return_ratios.size() ? no_return_ratios[i] : -1.0f;
+-    std::size_t index = memory_.find(f);
++    std::size_t index = memory_.record(f, frontiers);
+     if (index < memory_.entries().size()) {
+       out.exit_views = memory_.entries()[index].exit_views.size();
+       out.attempts = memory_.entries()[index].attempts;
+     }
+-    out.goal = committed_ &&
+-               FrontierMemory::matches(f, committed_where_, memory_.matchRadius());
++    out.goal = committed_ && &f == findCommitted(frontiers);
+     msg.frontiers.push_back(out);
+   }
+   frontier_states_pub_->publish(msg);
+@@ -839,14 +874,13 @@ void Explore::publishExits(const std::vector<Frontier>& frontiers)
+     out.no_return_ratio = -1.0f;
+     out.exit_views = entry.exit_views.size();
+     out.attempts = entry.attempts;
+-    for (const auto& f : frontiers) {
+-      if (FrontierMemory::matches(f, entry.point, memory_.matchRadius())) {
+-        out.centroid = f.centroid;
+-        out.points = f.points;
+-        out.cost = f.cost;
+-        out.path_distance = f.min_distance;
+-        break;
+-      }
++    std::size_t c = memory_.claimant(entry.point, frontiers);
++    if (c < frontiers.size()) {
++      const Frontier& f = frontiers[c];
++      out.centroid = f.centroid;
++      out.points = f.points;
++      out.cost = f.cost;
++      out.path_distance = f.min_distance;
+     }
+     points.push_back(out.centroid);
+     msg.frontiers.push_back(out);
+@@ -862,15 +896,16 @@ void Explore::publishExits(const std::vector<Frontier>& frontiers)
+   exits_pub_->publish(msg);
+ }
+ 
+-void Explore::commitTo(const frontier_exploration::Frontier& frontier)
++void Explore::commitTo(const frontier_exploration::Frontier& frontier,
++                       const std::vector<Frontier>& frontiers)
+ {
+   committed_ = true;
+   watch_.reset();
+-  bool candidate = memory_.state(frontier) == State::EXIT_CANDIDATE;
++  bool candidate = memory_.state(frontier, frontiers) == State::EXIT_CANDIDATE;
+   settling_ = false;
+   committed_goal_ = frontier.centroid;
+   committed_where_ = frontier.centroid;
+-  committed_entry_ = memory_.recordAttempt(frontier);
++  committed_entry_ = memory_.recordAttempt(frontier, frontiers);
+   nav2_failures_ = 0;
+   commit_start_ = this->now();
+   last_progress_ = commit_start_;
+@@ -978,7 +1013,7 @@ void Explore::finishExploring(const char* why,
+   std::string abandoned;
+   int count = 0;
+   for (const auto& f : frontiers) {
+-    if (memory_.state(f) == State::ABANDONED) {
++    if (memory_.state(f, frontiers) == State::ABANDONED) {
+       char where[32];
+       std::snprintf(where, sizeof(where), "%s(%.2f, %.2f)", count ? ", " : "",
+                     f.centroid.x, f.centroid.y);
+diff --git a/explore/test/test_explore.cpp b/explore/test/test_explore.cpp
+index 7392e5f..77c381c 100644
+--- a/explore/test/test_explore.cpp
++++ b/explore/test/test_explore.cpp
+@@ -356,6 +356,87 @@ TEST(FrontierMemory, distantFrontierDoesNotAdoptAnEntry)
+   EXPECT_TRUE(memory.entries()[0].exit_views.empty());
+ }
+ 
++// Seen in simulation (run 2026-12-03_23-06-07): a long frontier inside the maze
++// reached to within 0.11 m of an exit's entry, more closely than the exit's own
++// cells, and was taken for an exit too.
++TEST(FrontierMemory, neighbourOfAnExitIsNotAnExit)
++{
++  FrontierMemory memory(0.3);
++  auto exit = frontier(1.0, 1.4, 0.0);
++  memory.observe(exit, {exit}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 1);
++  ASSERT_EQ(memory.state(exit), FrontierMemory::State::EXIT);
++  // a new frontier beside it: its end is near the exit's entry, its centre is not
++  std::vector<frontier_exploration::Frontier> both{exit, frontier(1.45, 2.4, 0.05)};
++  const auto& neighbour = both[1];
++  ASSERT_TRUE(FrontierMemory::matches(neighbour, memory.entries()[0].point, 0.3));
++  EXPECT_EQ(memory.state(both[0], both), FrontierMemory::State::EXIT);
++  EXPECT_EQ(memory.state(neighbour, both), FrontierMemory::State::OPEN);
++}
++
++TEST(FrontierMemory, splitFrontierPiecesAreJudgedOnTheirOwn)
++{
++  FrontierMemory memory(0.3);
++  auto whole = frontier(1.0, 1.6, 0.0);
++  memory.observe(whole, {whole}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 2);
++  ASSERT_EQ(memory.state(whole), FrontierMemory::State::EXIT_CANDIDATE);
++  // the map grew through the middle: two pieces, the first nearer the old centre
++  std::vector<frontier_exploration::Frontier> pieces{frontier(1.0, 1.25, 0.0),
++                                                     frontier(1.4, 1.6, 0.0)};
++  EXPECT_EQ(memory.state(pieces[0], pieces), FrontierMemory::State::EXIT_CANDIDATE);
++  EXPECT_EQ(memory.state(pieces[1], pieces), FrontierMemory::State::OPEN);
++  // heading for the other piece starts its own entry
++  auto index = memory.recordAttempt(pieces[1], pieces);
++  EXPECT_EQ(memory.entries().size(), 2u);
++  EXPECT_EQ(memory.attempts(index), 1);
++  EXPECT_EQ(memory.entries()[0].attempts, 0);
++  EXPECT_EQ(memory.record(pieces[0], pieces), 0u);
++  // and its own lidar look can make it a candidate of its own
++  memory.observe(pieces[1], pieces, ExitVerdict::OPEN, point(1.5, -0.5), 0.3, 2);
++  EXPECT_EQ(memory.state(pieces[1], pieces), FrontierMemory::State::EXIT_CANDIDATE);
++  EXPECT_EQ(memory.entries()[index].exit_views.size(), 1u);
++}
++
++TEST(FrontierMemory, splitsAreReportedOnce)
++{
++  FrontierMemory memory(0.3);
++  auto whole = frontier(1.0, 1.6, 0.0);
++  memory.observe(whole, {whole}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 2);
++  EXPECT_TRUE(memory.noteSplits({whole}).empty());
++  std::vector<frontier_exploration::Frontier> pieces{frontier(1.0, 1.25, 0.0),
++                                                     frontier(1.4, 1.6, 0.0)};
++  auto splits = memory.noteSplits(pieces);
++  ASSERT_EQ(splits.size(), 1u);
++  EXPECT_EQ(splits[0].kept, 0u);
++  ASSERT_EQ(splits[0].others.size(), 1u);
++  EXPECT_EQ(splits[0].others[0], 1u);
++  EXPECT_TRUE(memory.noteSplits(pieces).empty());
++  // joined up again, then split again: reported again
++  EXPECT_TRUE(memory.noteSplits({whole}).empty());
++  EXPECT_EQ(memory.noteSplits(pieces).size(), 1u);
++}
++
++TEST(FrontierMemory, ordinaryFrontiersAreNotReportedAsSplit)
++{
++  FrontierMemory memory(0.3);
++  auto f = frontier(1.0, 1.6, 0.0);
++  memory.recordAttempt(f);
++  EXPECT_TRUE(memory.noteSplits({frontier(1.0, 1.25, 0.0), frontier(1.4, 1.6, 0.0)})
++                  .empty());
++}
++
++TEST(FrontierMemory, candidateThatMovesAwayIsOpenAgain)
++{
++  FrontierMemory memory(0.3);
++  auto f = frontier(1.0, 1.4, 0.0);
++  auto seen = memory.observe(f, {f}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 2);
++  ASSERT_EQ(seen.after, FrontierMemory::State::EXIT_CANDIDATE);
++  EXPECT_FALSE(memory.track(seen.index, point(1.25, 0.05)));  // drifting: kept
++  EXPECT_EQ(memory.entries()[seen.index].state, FrontierMemory::State::EXIT_CANDIDATE);
++  EXPECT_TRUE(memory.track(seen.index, point(1.2, -0.5)));  // its looks no longer apply
++  EXPECT_EQ(memory.entries()[seen.index].state, FrontierMemory::State::OPEN);
++  EXPECT_TRUE(memory.entries()[seen.index].exit_views.empty());
++}
++
+ TEST(FrontierMemory, exitsStayPut)
+ {
+   FrontierMemory memory(0.3);

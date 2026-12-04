@@ -115,7 +115,11 @@ controller_server:
     goal_checker:
       stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.1
+      # Must equal FollowPath.xy_goal_tolerance (DWB). With 0.1 here and 0.15
+      # in DWB, a robot stopped 0.14 m short (goal beside a wall) swung in
+      # place: DWB thought it had arrived and turned to the goal yaw, the shim
+      # thought it hadn't and turned back to the path (run 2026-12-03_23-02-42).
+      xy_goal_tolerance: 0.15
       yaw_goal_tolerance: 0.25
     FollowPath:
       # The rotation shim turns the robot in place to face the path whenever
@@ -130,7 +134,12 @@ controller_server:
       rotate_to_heading_angular_vel: 1.0  # rad/s; same as max_vel_theta
       max_angular_accel: 1.0              # rad/s^2; same slip limit as below
       simulate_ahead_time: 1.0
-      rotate_to_goal_heading: false
+      # Once the robot is within xy_goal_tolerance, the shim turns it to the
+      # goal's heading itself. With false, DWB's RotateToGoal turned toward the
+      # goal heading (explore_lite always sends yaw 0) while the shim turned back
+      # toward the path whenever that was >45° off; the robot swung between the
+      # two for 27 s until the progress checker aborted (run 2026-11-27_08-19-55).
+      rotate_to_goal_heading: true
       # DWB (the primary controller) parameters
       debug_trajectory_details: true
       min_vel_x: 0.0
@@ -160,7 +169,7 @@ controller_server:
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.5
-      xy_goal_tolerance: 0.15
+      xy_goal_tolerance: 0.15   # keep equal to goal_checker.xy_goal_tolerance
       trans_stopped_velocity: 0.25
       # How far along the path DWB looks for its local goal. In the small maze
       # a whole detour can fit inside the default range, which makes the local
@@ -201,8 +210,12 @@ local_costmap:
       plugins: ["obstacle_layer", "voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        inflation_radius: 0.2
-        cost_scaling_factor: 5.0
+        # Corridors are 0.5 m (0.24 m from a wall to the centre line). Inflating
+        # to the centre with a gentle falloff makes paths follow the middle of a
+        # corridor and stay off wall ends; with 0.2 / 5.0 paths hugged corners and
+        # DWB found no forward move there (rotate-in-place stalls, 2026-11-27).
+        inflation_radius: 0.25
+        cost_scaling_factor: 3.0
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -245,10 +258,11 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_link
       transform_tolerance: 0.5
-      # Close to the burger's real size. The maze corridors are narrow, and a
-      # larger radius leaves only a thin drivable lane down their middle, which
-      # small map changes keep cutting and reopening.
-      robot_radius: 0.11
+      # A little larger than the burger (about 0.105 m), so planned paths keep a
+      # margin from walls. Much larger would leave only a thin drivable lane
+      # down the middle of the 0.5 m corridors, which small map changes keep
+      # cutting and reopening.
+      robot_radius: 0.15
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "voxel_layer", "inflation_layer"]
@@ -292,8 +306,12 @@ global_costmap:
         transform_tolerance: 0.1
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        inflation_radius: 0.2
-        cost_scaling_factor: 5.0
+        # Corridors are 0.5 m (0.24 m from a wall to the centre line). Inflating
+        # to the centre with a gentle falloff makes paths follow the middle of a
+        # corridor and stay off wall ends; with 0.2 / 5.0 paths hugged corners and
+        # DWB found no forward move there (rotate-in-place stalls, 2026-11-27).
+        inflation_radius: 0.25
+        cost_scaling_factor: 3.0
       always_send_full_costmap: true
 
 map_server:
@@ -312,10 +330,35 @@ planner_server:
     expected_planner_frequency: 10.0
     planner_plugins: ["GridBased"]
     GridBased:
-      plugin: "nav2_navfn_planner::NavfnPlanner"
-      tolerance: 0.5
-      use_astar: false
-      allow_unknown: true
+      # Smac 2D instead of NavFn: NavFn has no way to keep paths off walls
+      # beyond the inflation costs, and it rounded a wall end 0.16 m from it
+      # (centre to centre), where DWB would not drive forward and the robot
+      # swung in place until aborted (run 2026-12-03_23-24-24, 434-483 s).
+      plugin: "nav2_smac_planner::SmacPlanner2D"
+      # How strongly the search avoids high-cost cells near walls (Nav2 default
+      # 2.0; about 1-3 is the usual range). Higher keeps paths nearer corridor
+      # centres and wider around wall ends, at a little more planning time.
+      cost_travel_multiplier: 3.0
+      # If the goal cell itself can't be reached, the path may end this far from
+      # it. 0.2 covers a frontier goal inside a wall's inflation in a 0.5 m
+      # corridor (NavFn used the same value; with 0.5 it spammed "worldToMap
+      # failed", 640 lines in run 2026-12-03_22-50-40).
+      tolerance: 0.2
+      allow_unknown: true            # frontier goals lie in unexplored space
+      downsample_costmap: false      # keep the 5 cm cells: corridors are only 10 cells wide
+      downsampling_factor: 1
+      max_iterations: 1000000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0         # s
+      terminal_checking_interval: 5000
+      use_final_approach_orientation: false
+      smoother:
+        max_iterations: 1000
+        w_smooth: 0.3
+        w_data: 0.2
+        tolerance: 1.0e-10
+        do_refinement: true
+        refinement_num: 2
 
 behavior_server:
   ros__parameters:

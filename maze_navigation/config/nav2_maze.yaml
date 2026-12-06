@@ -375,13 +375,17 @@ planner_server:
       # failed", 640 lines in run 2026-12-03_22-50-40).
       tolerance: 0.2
       allow_unknown: true            # frontier goals lie in unexplored space
-      downsample_costmap: false      # keep the 5 cm cells: corridors are only 10 cells wide
+      # End the path facing along its last segment instead of the goal's yaw.
+      # explore_lite always sends yaw 0, and the shim (rotate_to_goal_heading)
+      # turned the robot in place to face map east at every goal, 70-90° off
+      # its approach (run 2026-12-04_12-48-43).
+      use_final_approach_orientation: true
+      downsample_costmap: false     # keep the 5 cm cells: corridors are only 10 cells wide
       downsampling_factor: 1
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0         # s
       terminal_checking_interval: 5000
-      use_final_approach_orientation: false
       smoother:
         max_iterations: 1000
         w_smooth: 0.3

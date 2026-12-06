@@ -16,6 +16,7 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>turtlebot3_gazebo</exec_depend>
   <exec_depend>slam_toolbox</exec_depend>
+  <exec_depend>hector_mapping</exec_depend>
   <exec_depend>nav2_bringup</exec_depend>
   <exec_depend>explore_lite</exec_depend>
   <exec_depend>rviz2</exec_depend>

@@ -206,9 +206,9 @@ def spawn_robot(context):
     ]
 
 
-MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'rviz', 'gui', 'nav',
-                  'explore', 'shutdown_when_done', 'ekf', 'slam_params', 'nav_params',
-                  'explore_params', 'ekf_params')
+MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'slam_backend', 'rviz',
+                  'gui', 'nav', 'explore', 'shutdown_when_done', 'ekf', 'slam_params',
+                  'hector_params', 'nav_params', 'explore_params', 'ekf_params')
 
 
 def start_monitor(context):
@@ -262,11 +262,21 @@ def generate_launch_description():
             description='Use the Gazebo clock'),
         DeclareLaunchArgument(
             'slam', default_value='true',
-            description='Start slam_toolbox'),
+            description='Start SLAM (the backend chosen by slam_backend)'),
+        DeclareLaunchArgument(
+            'slam_backend', default_value='slam_toolbox',
+            choices=['slam_toolbox', 'hector'],
+            description='SLAM to run: slam_toolbox (odometry-aided scan matching, '
+                        'loop closure) or hector (scan-to-map matching only, '
+                        'no odometry, no loop closure)'),
         DeclareLaunchArgument(
             'slam_params',
             default_value=os.path.join(maze_navigation, 'config', 'slam_maze.yaml'),
-            description='slam_toolbox parameters file'),
+            description='slam_toolbox parameters file (slam_backend:=slam_toolbox)'),
+        DeclareLaunchArgument(
+            'hector_params',
+            default_value=os.path.join(maze_navigation, 'config', 'hector_maze.yaml'),
+            description='hector_mapping parameters file (slam_backend:=hector)'),
         DeclareLaunchArgument(
             'ekf', default_value='true',
             description='Get odom -> base_footprint from an EKF that combines wheel '
@@ -331,16 +341,47 @@ def generate_launch_description():
     set_env_vars_resources = AppendEnvironmentVariable(
         'GZ_SIM_RESOURCE_PATH', os.path.join(tb3_gazebo, 'models'))
 
-    slam_cmd = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(slam_toolbox, 'launch', 'online_async_launch.py')
-        ),
-        launch_arguments={
-            'use_sim_time': use_sim_time,
-            'slam_params_file': LaunchConfiguration('slam_params'),
-        }.items(),
-        condition=IfCondition(slam),
-    )
+    def start_slam(context):
+        """Start the SLAM backend chosen by slam_backend, if slam is true.
+
+        Both publish /map and map -> odom, so Nav2 and explore_lite work the same
+        with either. slam_toolbox matches scans with odometry as a prior and closes
+        loops; Hector matches every scan against its map without odometry and
+        never closes loops.
+        """
+        if not is_true(slam.perform(context)):
+            return []
+        backend = LaunchConfiguration('slam_backend').perform(context)
+        if backend == 'slam_toolbox':
+            return [
+                LogInfo(msg='SLAM: slam_toolbox with '
+                            + LaunchConfiguration('slam_params').perform(context)),
+                IncludeLaunchDescription(
+                    PythonLaunchDescriptionSource(
+                        os.path.join(slam_toolbox, 'launch', 'online_async_launch.py')
+                    ),
+                    launch_arguments={
+                        'use_sim_time': use_sim_time,
+                        'slam_params_file': LaunchConfiguration('slam_params'),
+                    }.items(),
+                ),
+            ]
+        if backend == 'hector':
+            hector_params = LaunchConfiguration('hector_params').perform(context)
+            return [
+                LogInfo(msg=f'SLAM: Hector (hector_mapping) with {hector_params}'),
+                Node(
+                    package='hector_mapping',
+                    executable='hector_mapping_node',
+                    name='hector_mapping',
+                    output='screen',
+                    parameters=[hector_params, {'use_sim_time': use_sim_time}],
+                ),
+            ]
+        raise RuntimeError(
+            f"slam_backend must be 'slam_toolbox' or 'hector', not '{backend}'")
+
+    slam_cmd = OpaqueFunction(function=start_slam)
 
     def start_rviz(context):
         cfg = rviz_config.perform(context)

@@ -10,3 +10,7 @@ repositories:
     type: git
     url: https://github.com/robo-friends/m-explore-ros2.git
     version: 326cf8a
+  hector_slam:
+    type: git
+    url: https://github.com/KiiiLin/hector_slam_humble.git
+    version: 38ad94a

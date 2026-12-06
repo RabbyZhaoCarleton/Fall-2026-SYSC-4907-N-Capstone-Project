@@ -1,0 +1,55 @@
+# Hector SLAM (hector_mapping) parameters for the grid maze.
+#
+# Hector matches every scan against the map it has built so far. It uses no
+# odometry for that and does not close loops. It publishes /map and map -> odom.
+# The EKF (or wheel odometry) still publishes odom -> base_footprint, which
+# Hector looks up only to work out map -> odom.
+#
+# Changes from hector_mapping's defaults are marked "maze:".
+
+hector_mapping:
+  ros__parameters:
+    # Frames and topics
+    map_frame: map
+    odom_frame: odom
+    base_frame: base_footprint        # maze: base_link; the planar frame Nav2 uses
+    scan_topic: /scan
+    scan_subscriber_queue_size: 5
+
+    # TF
+    pub_map_odom_transform: true      # map -> odom for Nav2 and explore_lite
+    pub_map_scanmatch_transform: false  # maze: true; an extra map -> scanmatcher_frame nobody uses
+    use_tf_scan_transformation: true  # use the base_footprint -> base_scan offset
+    use_tf_pose_start_estimate: false # the robot starts at the map origin
+
+    # Map size and resolution. 256 cells x 0.05 m = 12.8 m square, centred on the
+    # start pose: enough for maze_big (3 m) and larger mazes started in a corner.
+    map_resolution: 0.05              # maze: 0.025; same as the Nav2 costmaps
+    map_size: 256                     # maze: 1024
+    map_start_x: 0.5
+    map_start_y: 0.5
+    map_multi_res_levels: 2           # maze: 3; a third level (0.2 m) is coarser
+                                      # than half a 0.5 m cell
+
+    # Occupancy update
+    update_factor_free: 0.4
+    update_factor_occupied: 0.9
+    # The map is only updated after the robot moves or turns this much. The
+    # stock values (0.4 m, 0.9 rad) are close to a whole cell and a right angle,
+    # so a corner turn could leave the map stale.
+    map_update_distance_thresh: 0.05  # maze: 0.4
+    map_update_angle_thresh: 0.1      # maze: 0.9 (rad, about 6 deg)
+    map_pub_period: 1.0               # maze: 2.0; refresh the map faster for exploration
+    advertise_map_service: true
+
+    # Laser. The stock 0.4 m minimum would drop nearly every wall return in a
+    # 0.5 m maze, where the walls are 0.15-0.35 m from the robot.
+    laser_min_dist: 0.12              # maze: 0.4; the TurtleBot3 LDS minimum range
+    laser_max_dist: 3.5               # maze: 30.0; the TurtleBot3 LDS reaches 3.5 m
+    laser_z_min_value: -1.0
+    laser_z_max_value: 1.0
+
+    pub_odometry: false
+    pub_drawings: false
+    pub_debug_output: false
+    output_timing: false

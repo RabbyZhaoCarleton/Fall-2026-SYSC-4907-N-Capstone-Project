@@ -1,0 +1,734 @@
+diff --git a/explore/CMakeLists.txt b/explore/CMakeLists.txt
+index 027f376..c2072b3 100644
+--- a/explore/CMakeLists.txt
++++ b/explore/CMakeLists.txt
+@@ -123,7 +123,7 @@ if(BUILD_TESTING)
+ 
+   find_package(ament_cmake_gtest REQUIRED)
+ 
+-  ament_add_gtest(test_explore test/test_explore.cpp)
++  ament_add_gtest(test_explore test/test_explore.cpp src/frontier_search.cpp)
+ 
+   target_include_directories(test_explore PRIVATE
+     ${CMAKE_CURRENT_SOURCE_DIR}/include)
+@@ -131,6 +131,7 @@ if(BUILD_TESTING)
+   target_link_libraries(test_explore
+     ${geometry_msgs_TARGETS}
+     nav2_costmap_2d::filters
++    nav2_costmap_2d::nav2_costmap_2d_core
+     rclcpp::rclcpp
+   )
+ 
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+index c9e9dcc..bb89422 100644
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -49,6 +49,7 @@
+ #include <chrono>
+ #include <cmath>
+ #include <deque>
++#include <set>
+ #include <explore_lite_msgs/msg/explore_status.hpp>
+ #include <explore_lite_msgs/msg/frontier_array.hpp>
+ #include <geometry_msgs/msg/point.hpp>
+@@ -169,6 +170,15 @@ private:
+   /** @brief Wait for the map to settle, then decide if the frontier is an exit. */
+   void startSettling();
+   void sendGoal(const geometry_msgs::msg::Point& target);
++  /**
++   * @brief Close each newly confirmed maze exit to the frontier search (maze
++   * patch 0010), so frontiers beyond it are not found. Only with
++   * bar_confirmed_exits.
++   * @return true if one was closed
++   */
++  bool barExits(const std::vector<frontier_exploration::Frontier>& frontiers);
++  bool bar_confirmed_exits_{false};
++  std::set<std::size_t> barred_exits_;  // memory_ entries already closed
+   /**
+    * @brief No frontier is left to pick: stop once that has held for
+    * finish_confirm_time, checking again at the end of it.
+@@ -228,7 +238,11 @@ private:
+   bool committed_{false};
+   ExitWatch watch_;  // the committed frontier, watched from nearby
+   std::size_t committed_entry_{0};             // its entry in memory_
+-  geometry_msgs::msg::Point committed_goal_;   // goal sent to Nav2
++  geometry_msgs::msg::Point committed_goal_;   // frontier centroid when chosen
++  // where Nav2 is sent: the frontier's goal cell (maze patch 0010), updated as
++  // the frontier moves and used whenever the goal is (re)sent
++  geometry_msgs::msg::Point committed_target_;
++  geometry_msgs::msg::Point sent_target_;  // the last frontier goal sent to Nav2
+   geometry_msgs::msg::Point committed_where_;  // where the frontier is now
+   rclcpp::Time commit_start_;
+   bool settling_{false};  // reached; waiting for the map before judging it
+diff --git a/explore/include/explore/frontier_search.h b/explore/include/explore/frontier_search.h
+index 0f8e610..3cceab2 100644
+--- a/explore/include/explore/frontier_search.h
++++ b/explore/include/explore/frontier_search.h
+@@ -17,6 +17,11 @@ struct Frontier {
+   geometry_msgs::msg::Point centroid;
+   geometry_msgs::msg::Point middle;
+   std::vector<geometry_msgs::msg::Point> points;
++  // Where to send the robot (maze patch 0010): a known free cell the robot can
++  // drive to, next to the frontier cell nearest the centroid and clear of walls
++  // by FrontierSearch::setGoalClearance(). The centroid of a bent frontier can
++  // lie off the frontier, in a wall or on its far side.
++  geometry_msgs::msg::Point goal;
+ };
+ 
+ /**
+@@ -42,6 +47,27 @@ public:
+    */
+   std::vector<Frontier> searchFrom(geometry_msgs::msg::Point position);
+ 
++  /**
++   * @brief Keep frontier goals at least @p clearance (m) from walls, if a cell
++   * that clear lies near the frontier (maze patch 0010). 0: the free cell right
++   * next to the frontier.
++   */
++  void setGoalClearance(double clearance)
++  {
++    goal_clearance_ = clearance;
++  }
++
++  /**
++   * @brief Never cross these cells (maze patch 0010), for example the cells
++   * across a confirmed maze exit. Once any are set, the search covers only the
++   * free space they enclose around the position of the first search (the
++   * robot's start), so frontiers beyond a maze exit are not found.
++   */
++  void addBarrier(const std::vector<geometry_msgs::msg::Point>& cells)
++  {
++    barrier_points_.insert(barrier_points_.end(), cells.begin(), cells.end());
++  }
++
+ protected:
+   /**
+    * @brief Starting from an initial cell, build a frontier from valid adjacent
+@@ -75,6 +101,29 @@ protected:
+    */
+   double frontierCost(const Frontier& frontier);
+ 
++  /** @brief A known free cell near @p frontier, among @p reachable cells. */
++  geometry_msgs::msg::Point chooseGoal(const Frontier& frontier,
++                                       const std::vector<bool>& reachable);
++
++  /** @brief True if no wall lies within @p radius cells of cell @p idx. */
++  bool clearOfWalls(unsigned int idx, int radius) const;
++
++  /** @brief Barrier cells, each widened by one cell. Empty if there are none. */
++  std::vector<bool> barrierMask() const;
++
++  /**
++   * @brief Free cells reachable from the first search position without
++   * crossing @p barrier. Empty if that position is off the map.
++   */
++  std::vector<bool> insideMask(const std::vector<bool>& barrier) const;
++
++  /**
++   * @brief The @p inside cell nearest @p start through free space, within
++   * 0.5 m. @return false if there is none.
++   */
++  bool nearestInside(unsigned int start, const std::vector<bool>& inside,
++                     unsigned int& result) const;
++
+ private:
+   nav2_costmap_2d::Costmap2D* costmap_;
+   unsigned char* map_;
+@@ -82,6 +131,11 @@ private:
+   double potential_scale_, gain_scale_;
+   double min_frontier_size_;
+   rclcpp::Logger logger_;
++  // maze patch 0010
++  double goal_clearance_{0.0};
++  std::vector<geometry_msgs::msg::Point> barrier_points_;
++  bool has_start_{false};
++  geometry_msgs::msg::Point start_;  // position of the first search
+ };
+ }  // namespace frontier_exploration
+ #endif
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+index e1548a3..d1baf76 100644
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -81,6 +81,8 @@ Explore::Explore()
+   this->declare_parameter<float>("exit_settle_time", 4.0);
+   this->declare_parameter<float>("exit_reach_distance", 0.4);
+   this->declare_parameter<float>("retry_near_distance", 1.0);
++  this->declare_parameter<float>("goal_clearance", 0.0);
++  this->declare_parameter<bool>("bar_confirmed_exits", false);
+   this->declare_parameter<float>("frontier_match_radius", 0.3);
+   this->declare_parameter<int>("max_frontier_attempts", 3);
+   this->declare_parameter<int>("nav2_retries", 2);
+@@ -130,6 +132,7 @@ Explore::Explore()
+   this->get_parameter("exit_settle_time", exit_settle_time_);
+   this->get_parameter("exit_reach_distance", exit_reach_distance_);
+   this->get_parameter("retry_near_distance", retry_near_distance_);
++  this->get_parameter("bar_confirmed_exits", bar_confirmed_exits_);
+   this->get_parameter("frontier_match_radius", match_radius);
+   this->get_parameter("max_frontier_attempts", max_frontier_attempts_);
+   this->get_parameter("nav2_retries", nav2_retries_);
+@@ -161,6 +164,11 @@ Explore::Explore()
+   search_ = frontier_exploration::FrontierSearch(costmap_client_.getCostmap(),
+                                                  potential_scale_, gain_scale_,
+                                                  min_frontier_size, logger_);
++  {
++    double goal_clearance = 0.0;
++    this->get_parameter("goal_clearance", goal_clearance);
++    search_.setGoalClearance(goal_clearance);
++  }
+ 
+   if (visualize_) {
+     marker_array_publisher_ =
+@@ -350,6 +358,13 @@ void Explore::makePlan()
+   // Stay with the committed frontier while it is still worth pursuing, even
+   // if another frontier now scores better.
+   bool stay = committed_ && continueCommitment(frontiers, pose.position);
++  if (barExits(frontiers)) {
++    // A maze exit was just confirmed: search again without what lies beyond
++    // it, so the robot does not head out of the maze. The lidar ratios were
++    // for the old list.
++    frontiers = search_.searchFrom(pose.position);
++    no_return_ratios.clear();
++  }
+ 
+   // publish frontiers (after continueCommitment, which may have just changed
+   // a frontier's state)
+@@ -433,6 +448,7 @@ bool Explore::continueCommitment(
+   const Frontier* current = findCommitted(frontiers);
+   if (current) {
+     committed_where_ = current->centroid;
++    committed_target_ = current->goal;  // used when the goal is next sent
+     trackCommitted();
+     if (!settling_ &&
+         (leaveForExit(*current, frontiers) || watchForExit(*current, robot))) {
+@@ -563,7 +579,7 @@ bool Explore::continueCommitment(
+   // keep going; resend the goal if Nav2 is not working on it (rejected, or
+   // exploration was paused and resumed)
+   if (!goal_active_) {
+-    sendGoal(committed_goal_);
++    sendGoal(committed_target_);
+   }
+   return true;
+ }
+@@ -850,11 +866,15 @@ void Explore::updateFrontiers()
+     const Frontier* current = findCommitted(frontiers);
+     if (current) {
+       committed_where_ = current->centroid;
++      committed_target_ = current->goal;  // used when the goal is next sent
+       trackCommitted();
+       replan = leaveForExit(*current, frontiers) ||
+                watchForExit(*current, pose.position);
+     }
+   }
++  if (barExits(frontiers)) {
++    replan = true;  // search again without what lies beyond the new exit
++  }
+   if (replan) {
+     makePlan();  // publishes the frontiers too
+   } else {
+@@ -958,6 +978,7 @@ void Explore::commitTo(const frontier_exploration::Frontier& frontier,
+   settling_ = false;
+   committed_goal_ = frontier.centroid;
+   committed_where_ = frontier.centroid;
++  committed_target_ = frontier.goal;
+   committed_entry_ = memory_.recordAttempt(frontier, frontiers);
+   nav2_failures_ = 0;
+   commit_start_ = this->now();
+@@ -967,7 +988,7 @@ void Explore::commitTo(const frontier_exploration::Frontier& frontier,
+               candidate ? "probable exit " : "",
+               committed_goal_.x, committed_goal_.y,
+               memory_.attempts(committed_entry_));
+-  sendGoal(committed_goal_);
++  sendGoal(committed_target_);
+ }
+ 
+ void Explore::giveUp(const std::string& reason,
+@@ -1024,10 +1045,47 @@ void Explore::startSettling()
+       });
+ }
+ 
++bool Explore::barExits(const std::vector<Frontier>& frontiers)
++{
++  if (!bar_confirmed_exits_) {
++    return false;
++  }
++  // Frontier cells further than this from the exit frontier's centre are not
++  // part of the opening (a corridor is 0.5 m wide).
++  constexpr double kExitGapRadius = 0.35;  // m
++  bool added = false;
++  const auto& entries = memory_.entries();
++  for (std::size_t i = 0; i < entries.size(); ++i) {
++    if (entries[i].state != State::EXIT || barred_exits_.count(i) > 0) {
++      continue;
++    }
++    std::size_t c = memory_.claimant(entries[i].point, frontiers);
++    if (c >= frontiers.size()) {
++      continue;  // not in this search; tried again at the next one
++    }
++    const Frontier& f = frontiers[c];
++    std::vector<geometry_msgs::msg::Point> gap;
++    for (const auto& p : f.points) {
++      if (FrontierMemory::distance(p, f.centroid) <= kExitGapRadius) {
++        gap.push_back(p);
++      }
++    }
++    search_.addBarrier(gap);
++    barred_exits_.insert(i);
++    added = true;
++    RCLCPP_INFO(logger_,
++                "Maze exit at (%.2f, %.2f) closed to the frontier search "
++                "(%zu cells): frontiers beyond it are ignored",
++                f.centroid.x, f.centroid.y, gap.size());
++  }
++  return added;
++}
++
+ void Explore::sendGoal(const geometry_msgs::msg::Point& target)
+ {
+   RCLCPP_DEBUG(logger_, "Sending goal to move base nav2");
+ 
++  sent_target_ = target;
+   auto goal = nav2_msgs::action::NavigateToPose::Goal();
+   goal.pose.pose.position = target;
+   goal.pose.pose.orientation.w = 1.;
+@@ -1197,7 +1255,7 @@ void Explore::reachedGoal(const NavigationGoalHandle::WrappedResult& result,
+ 
+   goal_active_ = false;
+   bool committed_goal = committed_ && !settling_ &&
+-                        same_point(frontier_goal, committed_goal_);
++                        same_point(frontier_goal, sent_target_);
+   switch (result.code) {
+     case rclcpp_action::ResultCode::SUCCEEDED:
+       RCLCPP_DEBUG(logger_, "Goal was successful");
+@@ -1237,7 +1295,7 @@ void Explore::reachedGoal(const NavigationGoalHandle::WrappedResult& result,
+             rclcpp::Duration::from_seconds(nav2_retry_delay_), [this]() {
+               retry_timer_->cancel();
+               if (committed_ && !settling_ && !goal_active_) {
+-                sendGoal(committed_goal_);
++                sendGoal(committed_target_);
+               }
+             });
+         return;
+diff --git a/explore/src/frontier_search.cpp b/explore/src/frontier_search.cpp
+index 36f128f..9b6cf7b 100644
+--- a/explore/src/frontier_search.cpp
++++ b/explore/src/frontier_search.cpp
+@@ -2,7 +2,12 @@
+ #include <explore/frontier_search.h>
+ 
+ #include <geometry_msgs/msg/point.hpp>
++#include <algorithm>
++#include <cmath>
+ #include <mutex>
++#include <queue>
++#include <unordered_set>
++#include <utility>
+ 
+ #include "nav2_costmap_2d/cost_values.hpp"
+ 
+@@ -49,17 +54,38 @@ FrontierSearch::searchFrom(geometry_msgs::msg::Point position)
+   // steps from the robot to each cell, moving only through free space
+   std::vector<unsigned int> path_dist(size_x_ * size_y_, 0);
+ 
++  // maze patch 0010: with barriers (confirmed maze exits) set, search only the
++  // free space they enclose around the start, so nothing beyond an exit is a
++  // frontier. The start is inside the maze: it is where the first search ran.
++  if (!has_start_) {
++    start_ = position;
++    has_start_ = true;
++  }
++  std::vector<bool> inside;
++  if (!barrier_points_.empty()) {
++    inside = insideMask(barrierMask());
++  }
++  auto allowed = [&inside](unsigned int i) { return inside.empty() || inside[i]; };
++
+   // initialize breadth first search
+   std::queue<unsigned int> bfs;
+ 
+   // find closest clear cell to start search
+   unsigned int clear, pos = costmap_->getIndex(mx, my);
++  unsigned int start_cell = pos;
+   if (nearestCell(clear, pos, FREE_SPACE, *costmap_)) {
+-    bfs.push(clear);
++    start_cell = clear;
+   } else {
+-    bfs.push(pos);
+     RCLCPP_WARN(logger_, "[FrontierSearch] Could not find nearby clear cell to start search");
+   }
++  // maze patch 0010: a robot that has just confirmed a maze exit stands in
++  // the opening, on the barrier. Start from the nearest cell inside instead;
++  // a robot that is really outside finds no frontiers.
++  unsigned int inside_cell;
++  if (!allowed(start_cell) && nearestInside(start_cell, inside, inside_cell)) {
++    start_cell = inside_cell;
++  }
++  bfs.push(start_cell);
+   visited_flag[bfs.front()] = true;
+ 
+   while (!bfs.empty()) {
+@@ -70,7 +96,7 @@ FrontierSearch::searchFrom(geometry_msgs::msg::Point position)
+     for (unsigned nbr : nhood4(idx, *costmap_)) {
+       // add to queue all free, unvisited cells, use descending search in case
+       // initialized on non-free cell
+-      if (map_[nbr] <= map_[idx] && !visited_flag[nbr]) {
++      if (map_[nbr] <= map_[idx] && !visited_flag[nbr] && allowed(nbr)) {
+         visited_flag[nbr] = true;
+         path_dist[nbr] = path_dist[idx] + 1;
+         bfs.push(nbr);
+@@ -91,9 +117,11 @@ FrontierSearch::searchFrom(geometry_msgs::msg::Point position)
+     }
+   }
+ 
+-  // set costs of frontiers
++  // set costs of frontiers, and where to send the robot for each (once the
++  // search has finished, visited_flag holds every free cell it can reach)
+   for (auto& frontier : frontier_list) {
+     frontier.cost = frontierCost(frontier);
++    frontier.goal = chooseGoal(frontier, visited_flag);
+   }
+   std::sort(
+       frontier_list.begin(), frontier_list.end(),
+@@ -108,8 +136,6 @@ Frontier FrontierSearch::buildNewFrontier(unsigned int initial_cell,
+ {
+   // initialize frontier structure
+   Frontier output;
+-  output.centroid.x = 0;
+-  output.centroid.y = 0;
+   output.size = 1;
+   output.min_distance = std::numeric_limits<double>::infinity();
+ 
+@@ -118,6 +144,14 @@ Frontier FrontierSearch::buildNewFrontier(unsigned int initial_cell,
+   costmap_->indexToCells(initial_cell, ix, iy);
+   costmap_->mapToWorld(ix, iy, output.initial.x, output.initial.y);
+ 
++  // maze patch 0010: the initial cell is counted in size, so it must be in the
++  // centroid sum (and the points) too. Upstream left it out, which divided the
++  // sum of size - 1 cells by size and pulled every centroid towards the map
++  // origin by 1/size of its distance: 0.25 m for a 10-cell frontier 2.5 m away,
++  // enough to put it in or across a wall.
++  output.centroid = output.initial;
++  output.points.push_back(output.initial);
++
+   // push initial gridcell onto queue
+   std::queue<unsigned int> bfs;
+   bfs.push(initial_cell);
+@@ -177,6 +211,179 @@ Frontier FrontierSearch::buildNewFrontier(unsigned int initial_cell,
+   return output;
+ }
+ 
++geometry_msgs::msg::Point
++FrontierSearch::chooseGoal(const Frontier& frontier,
++                           const std::vector<bool>& reachable)
++{
++  // How far from the frontier to look for a cell clear of walls.
++  constexpr double kGoalSearchRadius = 0.5;  // m
++  const double resolution = costmap_->getResolution();
++  const int clearance = static_cast<int>(std::ceil(goal_clearance_ / resolution));
++  const unsigned int max_steps =
++      static_cast<unsigned int>(std::ceil(kGoalSearchRadius / resolution));
++
++  // frontier cells, nearest the centroid first
++  std::vector<std::pair<double, unsigned int>> cells;
++  for (const auto& p : frontier.points) {
++    unsigned int mx, my;
++    if (costmap_->worldToMap(p.x, p.y, mx, my)) {
++      cells.emplace_back(std::hypot(p.x - frontier.centroid.x, p.y - frontier.centroid.y),
++                         costmap_->getIndex(mx, my));
++    }
++  }
++  std::sort(cells.begin(), cells.end());
++
++  auto world = [this](unsigned int idx) {
++    unsigned int mx, my;
++    costmap_->indexToCells(idx, mx, my);
++    geometry_msgs::msg::Point p;
++    costmap_->mapToWorld(mx, my, p.x, p.y);
++    return p;
++  };
++
++  for (const auto& cell : cells) {
++    // Start from the free cells next to this frontier cell that the robot can
++    // reach, and take the nearest one clear of walls.
++    std::queue<std::pair<unsigned int, unsigned int>> bfs;  // cell, steps
++    std::unordered_set<unsigned int> seen;
++    for (unsigned int nbr : nhood4(cell.second, *costmap_)) {
++      if (reachable[nbr] && seen.insert(nbr).second) {
++        bfs.emplace(nbr, 0);
++      }
++    }
++    if (bfs.empty()) {
++      continue;  // not reachable from this side: try the next frontier cell
++    }
++    const unsigned int next_to_frontier = bfs.front().first;
++    while (!bfs.empty()) {
++      auto [idx, steps] = bfs.front();
++      bfs.pop();
++      if (clearOfWalls(idx, clearance)) {
++        return world(idx);
++      }
++      if (steps >= max_steps) {
++        continue;
++      }
++      for (unsigned int nbr : nhood4(idx, *costmap_)) {
++        if (reachable[nbr] && seen.insert(nbr).second) {
++          bfs.emplace(nbr, steps + 1);
++        }
++      }
++    }
++    // nothing that clear nearby (a narrow gap): the free cell next to it
++    return world(next_to_frontier);
++  }
++  return frontier.centroid;  // no reachable free cell next to it (not expected)
++}
++
++bool FrontierSearch::clearOfWalls(unsigned int idx, int radius) const
++{
++  if (radius <= 0) {
++    return true;
++  }
++  unsigned int mx, my;
++  costmap_->indexToCells(idx, mx, my);
++  for (int dy = -radius; dy <= radius; ++dy) {
++    for (int dx = -radius; dx <= radius; ++dx) {
++      if (dx * dx + dy * dy > radius * radius) {
++        continue;
++      }
++      int x = static_cast<int>(mx) + dx;
++      int y = static_cast<int>(my) + dy;
++      if (x < 0 || y < 0 || x >= static_cast<int>(size_x_) ||
++          y >= static_cast<int>(size_y_)) {
++        continue;
++      }
++      unsigned char cost = map_[costmap_->getIndex(x, y)];
++      if (cost >= nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE &&
++          cost != NO_INFORMATION) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
++std::vector<bool> FrontierSearch::barrierMask() const
++{
++  std::vector<bool> barrier(size_x_ * size_y_, false);
++  for (const auto& p : barrier_points_) {
++    unsigned int mx, my;
++    if (!costmap_->worldToMap(p.x, p.y, mx, my)) {
++      continue;
++    }
++    // one cell wider all round, so the line has no diagonal gaps
++    for (int dy = -1; dy <= 1; ++dy) {
++      for (int dx = -1; dx <= 1; ++dx) {
++        int x = static_cast<int>(mx) + dx;
++        int y = static_cast<int>(my) + dy;
++        if (x >= 0 && y >= 0 && x < static_cast<int>(size_x_) &&
++            y < static_cast<int>(size_y_)) {
++          barrier[costmap_->getIndex(x, y)] = true;
++        }
++      }
++    }
++  }
++  return barrier;
++}
++
++std::vector<bool> FrontierSearch::insideMask(const std::vector<bool>& barrier) const
++{
++  unsigned int mx, my;
++  if (!costmap_->worldToMap(start_.x, start_.y, mx, my)) {
++    return {};
++  }
++  unsigned int seed = costmap_->getIndex(mx, my);
++  unsigned int clear;
++  if (nearestCell(clear, seed, FREE_SPACE, *costmap_)) {
++    seed = clear;
++  }
++  std::vector<bool> inside(size_x_ * size_y_, false);
++  std::queue<unsigned int> bfs;
++  inside[seed] = true;
++  bfs.push(seed);
++  while (!bfs.empty()) {
++    unsigned int idx = bfs.front();
++    bfs.pop();
++    for (unsigned int nbr : nhood4(idx, *costmap_)) {
++      if (!inside[nbr] && !barrier[nbr] && map_[nbr] == FREE_SPACE) {
++        inside[nbr] = true;
++        bfs.push(nbr);
++      }
++    }
++  }
++  return inside;
++}
++
++bool FrontierSearch::nearestInside(unsigned int start, const std::vector<bool>& inside,
++                                   unsigned int& result) const
++{
++  // Further than this from the inside, the robot is out of the maze.
++  constexpr double kMaxDistance = 0.5;  // m
++  const unsigned int max_steps =
++      static_cast<unsigned int>(std::ceil(kMaxDistance / costmap_->getResolution()));
++  std::queue<std::pair<unsigned int, unsigned int>> bfs;  // cell, steps
++  std::unordered_set<unsigned int> seen{start};
++  bfs.emplace(start, 0);
++  while (!bfs.empty()) {
++    auto [idx, steps] = bfs.front();
++    bfs.pop();
++    if (inside[idx]) {
++      result = idx;
++      return true;
++    }
++    if (steps >= max_steps) {
++      continue;
++    }
++    for (unsigned int nbr : nhood4(idx, *costmap_)) {
++      if (map_[nbr] == FREE_SPACE && seen.insert(nbr).second) {
++        bfs.emplace(nbr, steps + 1);
++      }
++    }
++  }
++  return false;
++}
++
+ bool FrontierSearch::isNewFrontierCell(unsigned int idx,
+                                        const std::vector<bool>& frontier_flag)
+ {
+diff --git a/explore/test/test_explore.cpp b/explore/test/test_explore.cpp
+index ebb973a..bfc3455 100644
+--- a/explore/test/test_explore.cpp
++++ b/explore/test/test_explore.cpp
+@@ -597,6 +597,134 @@ TEST(FinishCheck, zeroConfirmTimeStopsAtOnce)
+   EXPECT_TRUE(check.update(10.0, true));
+ }
+ 
++// FrontierSearch on a small hand-made map (maze patch 0010). 40 x 40 cells of
++// 0.05 m, origin at (0, 0); cell (i, j) has its centre at (0.05 i + 0.025, ...).
++#include <nav2_costmap_2d/costmap_2d.hpp>
++#include <nav2_costmap_2d/cost_values.hpp>
++
++namespace
++{
++using nav2_costmap_2d::FREE_SPACE;
++using nav2_costmap_2d::LETHAL_OBSTACLE;
++using nav2_costmap_2d::NO_INFORMATION;
++
++// Free for x cells below free_until, unknown from there on.
++nav2_costmap_2d::Costmap2D searchMap(unsigned int free_until)
++{
++  nav2_costmap_2d::Costmap2D map(40, 40, 0.05, 0.0, 0.0, NO_INFORMATION);
++  for (unsigned int x = 0; x < free_until; ++x) {
++    for (unsigned int y = 0; y < 40; ++y) {
++      map.setCost(x, y, FREE_SPACE);
++    }
++  }
++  return map;
++}
++
++frontier_exploration::FrontierSearch searchOn(nav2_costmap_2d::Costmap2D& map)
++{
++  return frontier_exploration::FrontierSearch(&map, 1.0, 0.0, 0.1,
++                                              rclcpp::get_logger("test"));
++}
++}  // namespace
++
++TEST(FrontierSearch, centroidIsTheMiddleOfAStraightFrontier)
++{
++  // The frontier is the unknown column x = 20, all 40 cells: its middle is at
++  // (1.025, 1.0). Upstream left one cell out of the sum and divided by 40,
++  // which put it at (0.999, 0.975), pulled towards the origin.
++  auto map = searchMap(20);
++  auto search = searchOn(map);
++  auto frontiers = search.searchFrom(point(0.5, 1.0));
++  ASSERT_EQ(frontiers.size(), 1u);
++  EXPECT_NEAR(frontiers[0].centroid.x, 1.025, 1e-6);
++  EXPECT_NEAR(frontiers[0].centroid.y, 1.0, 1e-6);
++  EXPECT_EQ(frontiers[0].points.size(), 40u);
++}
++
++TEST(FrontierSearch, goalIsAKnownFreeCellClearOfWalls)
++{
++  // A wall stub (x 16-18, y 18-21) stands just in front of the frontier's
++  // middle, one free cell (x = 19) from it, so the free cells next to the
++  // centroid are within 2 cells of a wall.
++  auto map = searchMap(20);
++  for (unsigned int x = 16; x <= 18; ++x) {
++    for (unsigned int y = 18; y <= 21; ++y) {
++      map.setCost(x, y, LETHAL_OBSTACLE);
++    }
++  }
++  auto search = searchOn(map);
++  search.setGoalClearance(0.1);  // 2 cells
++  auto frontiers = search.searchFrom(point(0.5, 0.5));
++  ASSERT_EQ(frontiers.size(), 1u);
++  const auto& f = frontiers[0];
++  unsigned int gx, gy;
++  ASSERT_TRUE(map.worldToMap(f.goal.x, f.goal.y, gx, gy));
++  EXPECT_EQ(map.getCost(gx, gy), FREE_SPACE);
++  EXPECT_LT(gx, 20u);  // on the robot's side of the frontier
++  for (unsigned int x = 16; x <= 18; ++x) {
++    for (unsigned int y = 18; y <= 21; ++y) {
++      double wx, wy;
++      map.mapToWorld(x, y, wx, wy);
++      EXPECT_GT(std::hypot(wx - f.goal.x, wy - f.goal.y), 0.1);
++    }
++  }
++  // and still near the frontier's middle
++  EXPECT_LT(std::hypot(f.goal.x - f.centroid.x, f.goal.y - f.centroid.y), 0.5);
++}
++
++TEST(FrontierSearch, goalWithoutClearanceIsNextToTheFrontier)
++{
++  auto map = searchMap(20);
++  auto search = searchOn(map);
++  auto frontiers = search.searchFrom(point(0.5, 1.0));
++  ASSERT_EQ(frontiers.size(), 1u);
++  unsigned int gx, gy;
++  ASSERT_TRUE(map.worldToMap(frontiers[0].goal.x, frontiers[0].goal.y, gx, gy));
++  EXPECT_EQ(gx, 19u);
++  EXPECT_TRUE(gy == 19u || gy == 20u);
++}
++
++TEST(FrontierSearch, barrierHidesFrontiersBeyondIt)
++{
++  // Room A (x 0-9) and room B (x 11-19) joined by a gap in the wall at x = 10
++  // (y 18-21). Unknown beyond B (x 20 on), and in A's corner (x 0-9, y 0-3):
++  // a frontier on each side of the gap. The robot starts in A.
++  auto map = searchMap(20);
++  for (unsigned int y = 0; y < 40; ++y) {
++    if (y < 18 || y > 21) {
++      map.setCost(10, y, LETHAL_OBSTACLE);
++    }
++  }
++  for (unsigned int x = 0; x < 10; ++x) {
++    for (unsigned int y = 0; y < 4; ++y) {
++      map.setCost(x, y, NO_INFORMATION);
++    }
++  }
++  geometry_msgs::msg::Point start = point(0.25, 1.0);
++
++  auto open = searchOn(map);
++  EXPECT_EQ(open.searchFrom(start).size(), 2u);
++
++  auto barred = searchOn(map);
++  std::vector<geometry_msgs::msg::Point> gap;
++  for (unsigned int y = 18; y <= 21; ++y) {
++    double wx, wy;
++    map.mapToWorld(10, y, wx, wy);
++    gap.push_back(point(wx, wy));
++  }
++  barred.addBarrier(gap);
++  auto inside = barred.searchFrom(start);
++  ASSERT_EQ(inside.size(), 1u);
++  EXPECT_LT(inside[0].centroid.x, 0.5);  // A's frontier, not B's
++  // From the gap itself (where the robot confirms an exit): still A's.
++  auto from_gap = barred.searchFrom(point(0.525, 1.0));
++  ASSERT_EQ(from_gap.size(), 1u);
++  EXPECT_LT(from_gap[0].centroid.x, 0.5);
++  // From the far side of room B, more than 0.5 m (10 cells) through free space
++  // from the inside: out of the maze, so nothing.
++  EXPECT_TRUE(barred.searchFrom(point(0.975, 1.0)).empty());
++}
++
+ int main(int argc, char** argv)
+ {
+   testing::InitGoogleTest(&argc, argv);

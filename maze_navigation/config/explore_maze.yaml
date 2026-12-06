@@ -36,6 +36,19 @@
     # Postponing it sent the robot across the maze, leaving a frontier 0.7 m away.
     # 0 turns this off.
     retry_near_distance: 1.0     # m
+
+    # Frontier goals (patch 0010). The robot is sent to a known free cell next
+    # to the frontier, not to its centroid: a bent frontier's centroid can lie in
+    # a wall or on its far side, and Nav2 no longer plans into unknown space
+    # (nav2_maze.yaml allow_unknown). The goal is kept this far from walls if
+    # such a cell lies within 0.5 m of the frontier: the global costmap's
+    # robot_radius (0.15) plus a little, inside a 0.48 m wide corridor.
+    goal_clearance: 0.18         # m; 0 = the free cell right next to the frontier
+    # Once a maze exit is confirmed, the frontier search no longer crosses it,
+    # so frontiers beyond it are ignored and the robot stays in the maze.
+    # Outside, the lidar sees almost nothing and Hector lost track (95° off in
+    # run 2026-12-06_13-25-22), drawing walls that are not there.
+    bar_confirmed_exits: true
     # How close a frontier must be to a remembered one to count as the same.
     frontier_match_radius: 0.3   # m
 

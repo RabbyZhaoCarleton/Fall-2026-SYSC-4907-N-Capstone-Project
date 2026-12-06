@@ -374,7 +374,11 @@ planner_server:
       # corridor (NavFn used the same value; with 0.5 it spammed "worldToMap
       # failed", 640 lines in run 2026-12-03_22-50-40).
       tolerance: 0.2
-      allow_unknown: true            # frontier goals lie in unexplored space
+      # Plan only through known free space. explore_lite sends a known free
+      # cell next to each frontier (patch 0010), so goals no longer lie in
+      # unexplored space. With true, paths cut through unknown cells and round
+      # the outside of the maze (run 2026-12-06_13-25-22).
+      allow_unknown: false
       # End the path facing along its last segment instead of the goal's yaw.
       # explore_lite always sends yaw 0, and the shim (rotate_to_goal_heading)
       # turned the robot in place to face map east at every goal, 70-90° off

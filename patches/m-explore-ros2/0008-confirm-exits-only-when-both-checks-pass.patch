@@ -1,0 +1,406 @@
+diff --git a/explore/include/explore/frontier_memory.h b/explore/include/explore/frontier_memory.h
+index 80a3ff5..70aff3d 100644
+--- a/explore/include/explore/frontier_memory.h
++++ b/explore/include/explore/frontier_memory.h
+@@ -26,9 +26,9 @@ public:
+   enum class State {
+     OPEN,            ///< may be chosen as a goal
+     POSTPONED,       ///< given up for now; re-opened once no open frontier is left
+-    EXIT,            ///< open to the outside: a maze exit, never a goal
++    EXIT,            ///< passed both exit checks: a maze exit, never a goal
+     ABANDONED,       ///< given up too often; never a goal again
+-    EXIT_CANDIDATE,  ///< the lidar saw it open to the outside once; tried after open ones
++    EXIT_CANDIDATE,  ///< passed one exit check, or the lidar saw it open once
+   };
+ 
+   struct Entry {
+@@ -37,6 +37,11 @@ public:
+     int attempts;
+     // robot positions from which the lidar saw the frontier open to the outside
+     std::vector<geometry_msgs::msg::Point> exit_views;
++    // The two exit checks. A frontier is a maze exit only once it has passed
++    // both: the lidar saw no return through it (from enough positions), and the
++    // robot got close and the map around it did not fill in.
++    bool lidar_passed{false};
++    bool nearby_passed{false};
+     // more than one frontier lay near it at the last search (see noteSplits())
+     bool split{false};
+   };
+@@ -53,6 +58,7 @@ public:
+     std::size_t index;  ///< entry, or size of entries() if none
+     State before;
+     State after;
++    bool lidar_passed{false};  ///< this look passed the lidar check
+   };
+ 
+   explicit FrontierMemory(double match_radius = 0.3) : match_radius_(match_radius)
+@@ -232,11 +238,13 @@ public:
+   /**
+    * @brief Record what the lidar showed about @p frontier from @p viewpoint.
+    *
+-   * Seen open to the outside, the frontier becomes an exit candidate, and an
+-   * exit once that has been seen from @p confirm_views positions at least
+-   * @p separation apart (turning on the spot is not a new look). Seen with walls
+-   * behind it, a candidate is open again: the earlier look was through it and
+-   * out of an exit further on.
++   * Seen open to the outside, the frontier becomes an exit candidate. Once it
++   * has been seen so from @p confirm_views positions at least @p separation
++   * apart (turning on the spot is not a new look), it has passed the lidar
++   * check, and it is an exit if it has passed the nearby check too (see
++   * passNearbyCheck()). Seen with walls behind it, a candidate is open again
++   * and loses both checks: the earlier look was through it and out of an exit
++   * further on, and the map near it is filling in after all.
+    *
+    * @p all is every frontier found in the same search. The look counts only for
+    * the remembered frontier that @p frontier stands for (see owner()), so a
+@@ -271,16 +279,16 @@ public:
+       if (new_view) {
+         entry.exit_views.push_back(viewpoint);
+       }
+-      if (entry.state != State::EXIT) {
+-        if (static_cast<int>(entry.exit_views.size()) >= confirm_views) {
+-          entry.state = State::EXIT;
+-        } else if (entry.state == State::OPEN || entry.state == State::POSTPONED) {
+-          entry.state = State::EXIT_CANDIDATE;
+-        }
++      if (!entry.lidar_passed &&
++          static_cast<int>(entry.exit_views.size()) >= confirm_views) {
++        entry.lidar_passed = true;
++        result.lidar_passed = true;
+       }
+-    } else if (verdict == ExitVerdict::ENCLOSED && !entry.exit_views.empty() &&
++      promote(entry);
++    } else if (verdict == ExitVerdict::ENCLOSED &&
++               (!entry.exit_views.empty() || entry.nearby_passed) &&
+                entry.state != State::EXIT) {
+-      entry.exit_views.clear();
++      clearChecks(entry);
+       if (entry.state == State::EXIT_CANDIDATE) {
+         entry.state = State::OPEN;
+       }
+@@ -289,6 +297,41 @@ public:
+     return result;
+   }
+ 
++  /**
++   * @brief Record that the robot got close to the frontier at @p index and the
++   * map around it did not fill in. It is an exit if it has passed the lidar
++   * check too, an exit candidate otherwise.
++   * @return its state now
++   */
++  State passNearbyCheck(std::size_t index, const geometry_msgs::msg::Point& point)
++  {
++    Entry& entry = entries_.at(index);
++    if (entry.state == State::EXIT) {
++      return entry.state;
++    }
++    track(index, point);
++    entry.nearby_passed = true;
++    promote(entry);
++    return entry.state;
++  }
++
++  /**
++   * @brief True if a frontier among @p all (one search) has passed the nearby
++   * check and waits only for the lidar. Heading for it again would not tell
++   * more: the robot has been right next to it.
++   */
++  bool awaitsLidar(const frontier_exploration::Frontier& frontier,
++                   const std::vector<frontier_exploration::Frontier>& all) const
++  {
++    for (std::size_t i = 0; i < entries_.size(); ++i) {
++      if (entries_[i].state == State::EXIT_CANDIDATE && entries_[i].nearby_passed &&
++          !entries_[i].lidar_passed && claims(frontier, all, i)) {
++        return true;
++      }
++    }
++    return false;
++  }
++
+   const std::vector<Entry>& entries() const
+   {
+     return entries_;
+@@ -351,9 +394,9 @@ public:
+ 
+   /**
+    * @brief Move the remembered point along with its frontier as the map grows.
+-   * Lidar looks from before a big move were at whatever was there before, so
+-   * they are dropped, and an exit candidate left with no looks is an ordinary
+-   * frontier again.
++   * Lidar looks and exit checks from before a big move were at whatever was
++   * there before, so they are dropped, and an exit candidate left with none is
++   * an ordinary frontier again.
+    * @return true if an exit candidate was turned back into an open frontier
+    */
+   bool track(std::size_t index, const geometry_msgs::msg::Point& point)
+@@ -364,7 +407,7 @@ public:
+     }
+     bool reopened = false;
+     if (distance(entry.point, point) > match_radius_) {
+-      entry.exit_views.clear();
++      clearChecks(entry);
+       if (entry.state == State::EXIT_CANDIDATE) {
+         entry.state = State::OPEN;
+         reopened = true;
+@@ -390,6 +433,7 @@ public:
+     }
+     entry.state = State::OPEN;
+     entry.attempts = 0;
++    clearChecks(entry);
+     track(index, point);
+   }
+ 
+@@ -407,6 +451,26 @@ public:
+   }
+ 
+ private:
++  /** @brief An exit once both checks have passed, a candidate after either. */
++  static void promote(Entry& entry)
++  {
++    if (entry.state == State::EXIT) {
++      return;
++    }
++    if (entry.lidar_passed && entry.nearby_passed) {
++      entry.state = State::EXIT;
++    } else if (entry.state == State::OPEN || entry.state == State::POSTPONED) {
++      entry.state = State::EXIT_CANDIDATE;
++    }
++  }
++
++  static void clearChecks(Entry& entry)
++  {
++    entry.exit_views.clear();
++    entry.lidar_passed = false;
++    entry.nearby_passed = false;
++  }
++
+   static int rank(State state)
+   {
+     switch (state) {
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+index e8ebf02..5611d64 100644
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -363,14 +363,17 @@ void Explore::makePlan()
+ 
+   // Probable exits are chosen like open frontiers, cheapest first: the lidar
+   // is often fooled by an inner opening that lines up with an exit, and
+-  // putting them off makes the robot cross the maze back and forth. Getting
+-  // close decides (see watchForExit), unless the lidar confirms it first.
++  // putting them off makes the robot cross the maze back and forth. An exit
++  // must pass both checks: the lidar's, and getting close (see watchForExit).
++  // One that has passed the nearby check is not a goal again: the robot has
++  // been right next to it, and only the lidar can still confirm it.
+   auto pick_open = [&]() {
+     return std::find_if(frontiers.begin(), frontiers.end(),
+                         [this, &frontiers](const Frontier& f) {
+                           State state = memory_.state(f, frontiers);
+                           return state == State::OPEN ||
+-                                 state == State::EXIT_CANDIDATE;
++                                 (state == State::EXIT_CANDIDATE &&
++                                  !memory_.awaitsLidar(f, frontiers));
+                         });
+   };
+   auto frontier = pick_open();
+@@ -437,7 +440,8 @@ bool Explore::continueCommitment(
+ 
+   if (settling_) {
+     // The robot reached the frontier. Give the map time to catch up, then a
+-    // frontier that is still there is open to the outside: a maze exit.
++    // frontier that is still there has passed the nearby check, and is a maze
++    // exit if the lidar has confirmed it too.
+     if (this->now() - settle_start_ <
+         rclcpp::Duration::from_seconds(exit_settle_time_)) {
+       return true;
+@@ -469,12 +473,20 @@ bool Explore::continueCommitment(
+                     current->min_distance);
+       postponeOrAbandon(why);
+     } else if (current) {
+-      memory_.set(committed_entry_, FrontierMemory::State::EXIT,
+-                  committed_where_);
+-      RCLCPP_INFO(logger_,
+-                  "Frontier at (%.2f, %.2f) is still unexplored after the robot "
+-                  "reached it: treating it as a maze exit",
+-                  committed_where_.x, committed_where_.y);
++      if (memory_.passNearbyCheck(committed_entry_, committed_where_) ==
++          State::EXIT) {
++        RCLCPP_INFO(logger_,
++                    "Frontier at (%.2f, %.2f) is still unexplored after the robot "
++                    "reached it, and the lidar saw no return through it: treating "
++                    "it as a maze exit",
++                    committed_where_.x, committed_where_.y);
++      } else {
++        RCLCPP_INFO(logger_,
++                    "Frontier at (%.2f, %.2f) is still unexplored after the robot "
++                    "reached it, but the lidar has not confirmed it: a probable "
++                    "exit until it does",
++                    committed_where_.x, committed_where_.y);
++      }
+     } else {
+       RCLCPP_INFO(logger_, "Frontier at (%.2f, %.2f) is explored",
+                   committed_where_.x, committed_where_.y);
+@@ -682,13 +694,26 @@ bool Explore::watchForExit(const Frontier& current,
+                      current.centroid, unknown)) {
+     return false;
+   }
+-  memory_.set(committed_entry_, State::EXIT, current.centroid);
++  bool already = memory_.entries()[committed_entry_].nearby_passed;
++  if (memory_.passNearbyCheck(committed_entry_, current.centroid) != State::EXIT) {
++    // Only one of the two checks: carry on to the frontier, where the lidar
++    // looks through it from close by (see observeExits) and settling decides.
++    if (!already) {
++      RCLCPP_INFO(logger_,
++                  "Frontier at (%.2f, %.2f) passed the nearby exit check: the "
++                  "map around it has not grown for %.0f s. Waiting for the lidar "
++                  "to confirm it",
++                  current.centroid.x, current.centroid.y, exit_watch_time_);
++    }
++    return false;
++  }
+   committed_ = false;
+   watch_.reset();
+   RCLCPP_INFO(logger_,
+-              "Frontier at (%.2f, %.2f) is a maze exit: the robot has had it "
+-              "in view from within %.2f m and the map around it has not grown "
+-              "for %.0f s. Heading for another frontier",
++              "Frontier at (%.2f, %.2f) is a maze exit: the lidar saw no return "
++              "through it, the robot has had it in view from within %.2f m and "
++              "the map around it has not grown for %.0f s. Heading for another "
++              "frontier",
+               current.centroid.x, current.centroid.y,
+               visibleDistance(current, robot), exit_watch_time_);
+   return true;
+@@ -761,20 +786,29 @@ std::vector<float> Explore::observeExits(const std::vector<Frontier>& frontiers)
+                                 exit_view_separation_,
+                                 close ? 1 : exit_confirm_views_);
+     if (seen.before == seen.after) {
++      if (seen.lidar_passed && seen.after == State::EXIT_CANDIDATE) {
++        RCLCPP_INFO(logger_,
++                    "Frontier at (%.2f, %.2f) passed the lidar exit check from "
++                    "%zu position(s)%s. Getting close decides",
++                    f.centroid.x, f.centroid.y,
++                    memory_.entries()[seen.index].exit_views.size(),
++                    close ? ", right next to it" : "");
++      }
+       continue;
+     }
+     if (seen.after == State::EXIT) {
+       RCLCPP_INFO(logger_,
+                   "Frontier at (%.2f, %.2f) is a maze exit: the lidar saw no "
+-                  "return through it from %zu position(s)%s",
++                  "return through it from %zu position(s)%s, and it passed the "
++                  "nearby check",
+                   f.centroid.x, f.centroid.y,
+                   memory_.entries()[seen.index].exit_views.size(),
+                   close ? ", right next to it" : "");
+     } else if (seen.after == State::EXIT_CANDIDATE) {
+       RCLCPP_INFO(logger_,
+                   "Frontier at (%.2f, %.2f) looks like a maze exit: the lidar "
+-                  "sees no return through %d of its %d points. A look from "
+-                  "another position, or getting close, decides",
++                  "sees no return through %d of its %d points. It is a maze "
++                  "exit once the lidar confirms it and the robot gets close",
+                   f.centroid.x, f.centroid.y, evidence.no_return, evidence.points);
+     } else if (seen.before == State::EXIT_CANDIDATE) {
+       RCLCPP_INFO(logger_,
+diff --git a/explore/test/test_explore.cpp b/explore/test/test_explore.cpp
+index 77c381c..ebb973a 100644
+--- a/explore/test/test_explore.cpp
++++ b/explore/test/test_explore.cpp
+@@ -270,8 +270,53 @@ TEST(FrontierMemory, exitIsConfirmedFromASecondPosition)
+   memory.observe(f, {f}, ExitVerdict::OPEN, point(0.1, 0.0), 0.3, 2);
+   EXPECT_EQ(memory.state(f), FrontierMemory::State::EXIT_CANDIDATE);
+   seen = memory.observe(f, {f}, ExitVerdict::OPEN, point(0.4, 0.0), 0.3, 2);
+-  EXPECT_EQ(seen.after, FrontierMemory::State::EXIT);
++  EXPECT_TRUE(seen.lidar_passed);
+   EXPECT_EQ(memory.entries()[seen.index].exit_views.size(), 2u);
++  // the lidar check alone does not make an exit
++  EXPECT_EQ(seen.after, FrontierMemory::State::EXIT_CANDIDATE);
++  EXPECT_FALSE(memory.awaitsLidar(f, {f}));
++  EXPECT_EQ(memory.passNearbyCheck(seen.index, f.centroid), FrontierMemory::State::EXIT);
++}
++
++TEST(FrontierMemory, nearbyCheckAloneIsNotAnExit)
++{
++  FrontierMemory memory(0.3);
++  auto f = frontier(1.0, 1.4, 0.0);
++  auto index = memory.recordAttempt(f);
++  EXPECT_EQ(memory.passNearbyCheck(index, f.centroid),
++            FrontierMemory::State::EXIT_CANDIDATE);
++  EXPECT_TRUE(memory.awaitsLidar(f, {f}));
++  // one look from afar is not yet the lidar check
++  auto seen = memory.observe(f, {f}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 2);
++  EXPECT_EQ(seen.after, FrontierMemory::State::EXIT_CANDIDATE);
++  seen = memory.observe(f, {f}, ExitVerdict::OPEN, point(0.5, 0.0), 0.3, 2);
++  EXPECT_EQ(seen.after, FrontierMemory::State::EXIT);
++  EXPECT_FALSE(memory.awaitsLidar(f, {f}));
++}
++
++TEST(FrontierMemory, wallsBehindUndoTheNearbyCheck)
++{
++  FrontierMemory memory(0.3);
++  auto f = frontier(1.0, 1.4, 0.0);
++  auto index = memory.recordAttempt(f);
++  memory.passNearbyCheck(index, f.centroid);
++  auto seen = memory.observe(f, {f}, ExitVerdict::ENCLOSED, point(0.5, 0.5), 0.3, 1);
++  EXPECT_EQ(seen.after, FrontierMemory::State::OPEN);
++  EXPECT_FALSE(memory.entries()[index].nearby_passed);
++  // so a later lidar look alone does not make it an exit
++  seen = memory.observe(f, {f}, ExitVerdict::OPEN, point(0.5, 0.5), 0.3, 1);
++  EXPECT_EQ(seen.after, FrontierMemory::State::EXIT_CANDIDATE);
++}
++
++TEST(FrontierMemory, bigMoveDropsTheNearbyCheck)
++{
++  FrontierMemory memory(0.3);
++  auto f = frontier(1.0, 1.4, 0.0);
++  auto index = memory.recordAttempt(f);
++  memory.passNearbyCheck(index, f.centroid);
++  EXPECT_TRUE(memory.track(index, point(1.3, -0.5)));
++  EXPECT_EQ(memory.entries()[index].state, FrontierMemory::State::OPEN);
++  EXPECT_FALSE(memory.entries()[index].nearby_passed);
+ }
+ 
+ TEST(FrontierMemory, wallsBehindACandidateReopenIt)
+@@ -318,7 +363,10 @@ TEST(FrontierMemory, lidarCanTurnGivenUpFrontiersIntoExits)
+   memory.observe(abandoned, {abandoned}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 2);
+   EXPECT_EQ(memory.state(postponed), FrontierMemory::State::EXIT_CANDIDATE);
+   EXPECT_EQ(memory.state(abandoned), FrontierMemory::State::ABANDONED);
+-  memory.observe(abandoned, {abandoned}, ExitVerdict::OPEN, point(0.5, 0.0), 0.3, 2);
++  auto seen =
++      memory.observe(abandoned, {abandoned}, ExitVerdict::OPEN, point(0.5, 0.0), 0.3, 2);
++  EXPECT_EQ(memory.state(abandoned), FrontierMemory::State::ABANDONED);
++  memory.passNearbyCheck(seen.index, abandoned.centroid);
+   EXPECT_EQ(memory.state(abandoned), FrontierMemory::State::EXIT);
+ }
+ 
+@@ -331,7 +379,9 @@ TEST(FrontierMemory, neighbourCannotTakeOverAnExit)
+                                                    frontier(1.0, 1.4, 0.25)};
+   const auto& exit = both[0];
+   const auto& neighbour = both[1];
+-  memory.observe(exit, both, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 1);
++  memory.passNearbyCheck(
++      memory.observe(exit, both, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 1).index,
++      exit.centroid);
+   ASSERT_EQ(memory.state(exit), FrontierMemory::State::EXIT);
+   // walls behind the neighbour say nothing about the exit
+   auto seen = memory.observe(neighbour, both, ExitVerdict::ENCLOSED, point(0.5, 0.5), 0.3, 1);
+@@ -363,7 +413,9 @@ TEST(FrontierMemory, neighbourOfAnExitIsNotAnExit)
+ {
+   FrontierMemory memory(0.3);
+   auto exit = frontier(1.0, 1.4, 0.0);
+-  memory.observe(exit, {exit}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 1);
++  memory.passNearbyCheck(
++      memory.observe(exit, {exit}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 1).index,
++      exit.centroid);
+   ASSERT_EQ(memory.state(exit), FrontierMemory::State::EXIT);
+   // a new frontier beside it: its end is near the exit's entry, its centre is not
+   std::vector<frontier_exploration::Frontier> both{exit, frontier(1.45, 2.4, 0.05)};
+@@ -442,6 +494,7 @@ TEST(FrontierMemory, exitsStayPut)
+   FrontierMemory memory(0.3);
+   auto f = frontier(1.0, 1.4, 0.0);
+   auto seen = memory.observe(f, {f}, ExitVerdict::OPEN, point(0.0, 0.0), 0.3, 1);
++  memory.passNearbyCheck(seen.index, f.centroid);
+   memory.set(seen.index, FrontierMemory::State::POSTPONED, point(1.3, -0.4));
+   memory.track(seen.index, point(1.3, -0.4));
+   EXPECT_EQ(memory.state(f), FrontierMemory::State::EXIT);

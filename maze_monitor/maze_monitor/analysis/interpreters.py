@@ -637,12 +637,14 @@ FRONTIER_KINDS = {
     'candidate': ('explore.exit_candidates', 'Exit candidates', 'info',
                   'Exploration spotted a probable maze exit',
                   'The lidar looked through most of this frontier and got no return: nothing '
-                  'lies behind it within lidar range. A second look from another position '
-                  'confirms it, or the robot gets close and checks whether the map fills in.'),
+                  'lies behind it within lidar range. It is confirmed once a second look '
+                  'from another position agrees and the robot has got close and seen that '
+                  'the map does not fill in.'),
     'exit': ('explore.exits', 'Maze exits', 'info',
              'Exploration found a maze exit',
              'This frontier opens to the outside: the lidar saw no return through it from two '
-             'positions, or the robot got close and the map around it stopped growing. '
+             'positions (one when right next to it), and the robot got close and the map '
+             'around it stopped growing. '
              'explore_lite will not drive to it again.'),
 }
 # explore_lite_msgs/msg/Frontier state values

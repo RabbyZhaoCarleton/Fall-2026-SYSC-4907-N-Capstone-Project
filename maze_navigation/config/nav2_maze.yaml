@@ -184,14 +184,24 @@ controller_server:
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
       # Keep this small (Nav2's default). A large obstacle weight outweighs path
       # following: a robot stopped near a wall drives off toward open space,
-      # even away from the path. Wall clearance comes from the costmaps instead.
-      BaseObstacle.scale: 0.02
+      # even away from the path. Wall clearance comes mainly from the costmaps.
+      # Raised a little from Nav2's 0.02: with cost_scaling_factor 10 the cost
+      # rises steeply only near walls, so this now pushes trajectories off wall
+      # ends without much pull in mid-corridor (2026-12-04: corners still cut).
+      # If the robot starts leaving the path for open space, go back towards 0.02.
+      BaseObstacle.scale: 0.05
       PathAlign.scale: 32.0
       PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 24.0
+      # The goal critics aim at the local goal, forward_prune_distance ahead on
+      # the path; at a corner that point is round the bend, so they pull the
+      # robot inside the path. With 24 / 24 (Nav2's defaults) it drove 15-20°
+      # inside the path's heading and ended 5 cm inside it, its corner on a wall
+      # end (run 2026-12-04_13-05-38, 198-201 s). Half that, so the path
+      # critics (32) dominate.
+      GoalAlign.scale: 12.0
       GoalAlign.forward_point_distance: 0.1
       PathDist.scale: 32.0
-      GoalDist.scale: 24.0
+      GoalDist.scale: 12.0
       RotateToGoal.scale: 32.0
       RotateToGoal.slowing_factor: 5.0
       RotateToGoal.lookahead_time: -1.0
@@ -216,8 +226,17 @@ local_costmap:
         # to the centre with a gentle falloff makes paths follow the middle of a
         # corridor and stay off wall ends; with 0.2 / 5.0 paths hugged corners and
         # DWB found no forward move there (rotate-in-place stalls, 2026-11-27).
-        inflation_radius: 0.25
-        cost_scaling_factor: 3.0
+        # 0.35 (was 0.25) reaches past the centre line, so both walls of a
+        # corridor add cost everywhere in it, and paths give wall ends and open
+        # areas a wider berth (2026-12-04: robot drove too close to walls).
+        inflation_radius: 0.35
+        # The falloff must be steep enough that moving away from a wall saves
+        # more cost than the longer arc adds: roughly above 1 / 0.24 m. With 3.0
+        # Smac's cheapest line round a wall end hugged it at 0.12-0.17 m centre
+        # clearance whatever cost_travel_multiplier was (run 2026-12-04_12-56-50,
+        # all five near-misses at wall ends); with 10.0 it is the corridor centre.
+        # The old 5.0 hugged corners only because inflation_radius was 0.2 then.
+        cost_scaling_factor: 10.0
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -312,8 +331,17 @@ global_costmap:
         # to the centre with a gentle falloff makes paths follow the middle of a
         # corridor and stay off wall ends; with 0.2 / 5.0 paths hugged corners and
         # DWB found no forward move there (rotate-in-place stalls, 2026-11-27).
-        inflation_radius: 0.25
-        cost_scaling_factor: 3.0
+        # 0.35 (was 0.25) reaches past the centre line, so both walls of a
+        # corridor add cost everywhere in it, and paths give wall ends and open
+        # areas a wider berth (2026-12-04: robot drove too close to walls).
+        inflation_radius: 0.35
+        # The falloff must be steep enough that moving away from a wall saves
+        # more cost than the longer arc adds: roughly above 1 / 0.24 m. With 3.0
+        # Smac's cheapest line round a wall end hugged it at 0.12-0.17 m centre
+        # clearance whatever cost_travel_multiplier was (run 2026-12-04_12-56-50,
+        # all five near-misses at wall ends); with 10.0 it is the corridor centre.
+        # The old 5.0 hugged corners only because inflation_radius was 0.2 then.
+        cost_scaling_factor: 10.0
       always_send_full_costmap: true
 
 map_server:

@@ -1,0 +1,162 @@
+diff --git a/hector_mapping/src/HectorMappingRos.h b/hector_mapping/src/HectorMappingRos.h
+index 383c0fb..ceea9f4 100644
+--- a/hector_mapping/src/HectorMappingRos.h
++++ b/hector_mapping/src/HectorMappingRos.h
+@@ -146,6 +146,19 @@ protected:
+ 
+   geometry_msgs::msg::TransformStamped map_to_odom_;
+ 
++  // map -> odom republishing (maze patch 0002). Hector works out map -> odom
++  // once per scan, stamped with the scan time, so between scans the newest one
++  // ages by up to a scan period plus matching time. Nav2 rejects transforms
++  // older than its transform_tolerance and aborts goals. Like slam_toolbox, the
++  // latest map -> odom is resent every p_map_odom_publish_period_ seconds,
++  // stamped p_map_odom_future_date_ seconds ahead of now.
++  void publishMapToOdom();
++  double p_map_odom_publish_period_;  // s; 0 = once per scan, stamped with the scan time
++  double p_map_odom_future_date_;     // s
++  bool have_map_to_odom_{false};      // a map -> odom has been worked out
++  rclcpp::Time last_map_odom_stamp_{0, 0, RCL_ROS_TIME};
++  rclcpp::TimerBase::SharedPtr map_odom_timer_;
++
+   std::thread* map__publish_thread_;
+ 
+   hectorslam::HectorSlamProcessor* slamProcessor;
+diff --git a/hector_mapping/src/HectorMappingRos.cpp b/hector_mapping/src/HectorMappingRos.cpp
+index a217fdb..1762ddd 100644
+--- a/hector_mapping/src/HectorMappingRos.cpp
++++ b/hector_mapping/src/HectorMappingRos.cpp
+@@ -60,6 +60,8 @@ HectorMappingRos::HectorMappingRos()
+   this->declare_parameter<bool>("pub_drawings", false);
+   this->declare_parameter<bool>("pub_debug_output", false);
+   this->declare_parameter<bool>("pub_map_odom_transform", true);
++  this->declare_parameter<double>("map_odom_publish_period", 0.0);
++  this->declare_parameter<double>("map_odom_future_date", 0.0);
+   this->declare_parameter<bool>("pub_odometry", false);
+   this->declare_parameter<bool>("advertise_map_service", true);
+   this->declare_parameter<int>("scan_subscriber_queue_size", 5);
+@@ -103,6 +105,8 @@ HectorMappingRos::HectorMappingRos()
+   this->get_parameter("pub_drawings", p_pub_drawings);
+   this->get_parameter("pub_debug_output", p_pub_debug_output_);
+   this->get_parameter("pub_map_odom_transform", p_pub_map_odom_transform_);
++  this->get_parameter("map_odom_publish_period", p_map_odom_publish_period_);
++  this->get_parameter("map_odom_future_date", p_map_odom_future_date_);
+   this->get_parameter("pub_odometry", p_pub_odometry_);
+   this->get_parameter("advertise_map_service", p_advertise_map_service_);
+   this->get_parameter("scan_subscriber_queue_size", p_scan_subscriber_queue_size_);
+@@ -224,6 +228,8 @@ HectorMappingRos::HectorMappingRos()
+   RCLCPP_INFO(this->get_logger(), "HectorSM p_scan_topic_: %s", p_scan_topic_.c_str());
+   RCLCPP_INFO(this->get_logger(), "HectorSM p_use_tf_scan_transformation_: %s", p_use_tf_scan_transformation_ ? ("true") : ("false"));
+   RCLCPP_INFO(this->get_logger(), "HectorSM p_pub_map_odom_transform_: %s", p_pub_map_odom_transform_ ? ("true") : ("false"));
++  RCLCPP_INFO(this->get_logger(), "HectorSM p_map_odom_publish_period_: %f", p_map_odom_publish_period_);
++  RCLCPP_INFO(this->get_logger(), "HectorSM p_map_odom_future_date_: %f", p_map_odom_future_date_);
+   RCLCPP_INFO(this->get_logger(), "HectorSM p_scan_subscriber_queue_size_: %d", p_scan_subscriber_queue_size_);
+   RCLCPP_INFO(this->get_logger(), "HectorSM p_map_pub_period_: %f", p_map_pub_period_);
+   RCLCPP_INFO(this->get_logger(), "HectorSM p_update_factor_free_: %f", p_update_factor_free_);
+@@ -263,6 +269,15 @@ HectorMappingRos::HectorMappingRos()
+   map_to_odom_.transform.rotation.z = 0.0;
+   map_to_odom_.transform.rotation.w = 1.0;
+ 
++  if (p_pub_map_odom_transform_ && p_map_odom_publish_period_ > 0.0)
++  {
++    // On the node's clock, so it follows simulation time. Runs on the same
++    // single-threaded executor as scanCallback, which writes map_to_odom_.
++    map_odom_timer_ = rclcpp::create_timer(
++      this, this->get_clock(), rclcpp::Duration::from_seconds(p_map_odom_publish_period_),
++      std::bind(&HectorMappingRos::publishMapToOdom, this));
++  }
++
+   map__publish_thread_ = new std::thread(&HectorMappingRos::publishMapLoop, this, p_map_pub_period_);
+ 
+   lastMapPublishTime = rclcpp::Time(0, 0, RCL_ROS_TIME);
+@@ -417,32 +432,41 @@ void HectorMappingRos::scanCallback(const sensor_msgs::msg::LaserScan::SharedPtr
+   if (p_pub_map_odom_transform_)
+   {
+     geometry_msgs::msg::TransformStamped odom_to_base;
++    bool odom_ok = true;
+     try
+     {
+       odom_to_base = tf_buffer_->lookupTransform(p_odom_frame_, p_base_frame_, scan->header.stamp, rclcpp::Duration::from_seconds(0.5));
+     }
+     catch(tf2::TransformException &e)
+     {
+-      RCLCPP_ERROR(this->get_logger(), "Transform failed during publishing of map_odom transform: %s", e.what());
+-      odom_to_base.transform.translation.x = 0.0;
+-      odom_to_base.transform.translation.y = 0.0;
+-      odom_to_base.transform.translation.z = 0.0;
+-      odom_to_base.transform.rotation.x = 0.0;
+-      odom_to_base.transform.rotation.y = 0.0;
+-      odom_to_base.transform.rotation.z = 0.0;
+-      odom_to_base.transform.rotation.w = 1.0;
++      // maze patch 0002: keep the last map -> odom. Working it out with an
++      // identity odom -> base (as before) publishes map -> odom = the robot's
++      // pose, a wrong transform, for this scan.
++      RCLCPP_ERROR(this->get_logger(), "Transform failed during publishing of map_odom transform, keeping the previous one: %s", e.what());
++      odom_ok = false;
++    }
++
++    if (odom_ok)
++    {
++      // Calculate map_to_odom = pose * odom_to_base^-1
++      tf2::Transform odom_to_base_tf, map_to_odom_tf;
++      tf2::fromMsg(odom_to_base.transform, odom_to_base_tf);
++      map_to_odom_tf = poseInfoContainer_.getTfTransform() * odom_to_base_tf.inverse();
++
++      map_to_odom_.header.stamp = scan->header.stamp;
++      map_to_odom_.header.frame_id = p_map_frame_;
++      map_to_odom_.child_frame_id = p_odom_frame_;
++      map_to_odom_.transform = tf2::toMsg(map_to_odom_tf);
++      have_map_to_odom_ = true;
++      if (map_odom_timer_)
++      {
++        publishMapToOdom();  // stamped ahead of now; see publishMapToOdom()
++      }
++      else
++      {
++        tfB_->sendTransform(map_to_odom_);
++      }
+     }
+-    
+-    // Calculate map_to_odom = pose * odom_to_base^-1
+-    tf2::Transform odom_to_base_tf, map_to_odom_tf;
+-    tf2::fromMsg(odom_to_base.transform, odom_to_base_tf);
+-    map_to_odom_tf = poseInfoContainer_.getTfTransform() * odom_to_base_tf.inverse();
+-    
+-    map_to_odom_.header.stamp = scan->header.stamp;
+-    map_to_odom_.header.frame_id = p_map_frame_;
+-    map_to_odom_.child_frame_id = p_odom_frame_;
+-    map_to_odom_.transform = tf2::toMsg(map_to_odom_tf);
+-    tfB_->sendTransform(map_to_odom_);
+   }
+ 
+   // Publish the transform from map to estimated pose (if enabled)
+@@ -457,6 +481,29 @@ void HectorMappingRos::scanCallback(const sensor_msgs::msg::LaserScan::SharedPtr
+   }
+ }
+ 
++void HectorMappingRos::publishMapToOdom()
++{
++  if (!have_map_to_odom_)
++  {
++    return;  // nothing worked out yet: publish nothing rather than an identity
++  }
++  // Stamped ahead of now, like slam_toolbox's transform_timeout, so lookups at
++  // the current time succeed between scans. map -> odom changes only slowly.
++  rclcpp::Time stamp =
++    this->now() + rclcpp::Duration::from_seconds(p_map_odom_future_date_);
++  if (stamp <= last_map_odom_stamp_)
++  {
++    // The simulated clock has not moved since the last send; tf2 drops (and
++    // warns about) a transform with the same stamp, so skip this one. A new
++    // map -> odom from a scan waits for the next clock tick.
++    return;
++  }
++  last_map_odom_stamp_ = stamp;
++  geometry_msgs::msg::TransformStamped msg = map_to_odom_;
++  msg.header.stamp = stamp;
++  tfB_->sendTransform(msg);
++}
++
+ void HectorMappingRos::sysMsgCallback(const std_msgs::msg::String::SharedPtr string)
+ {
+   RCLCPP_INFO(this->get_logger(), "HectorSM sysMsgCallback, msg contents: %s", string->data.c_str());

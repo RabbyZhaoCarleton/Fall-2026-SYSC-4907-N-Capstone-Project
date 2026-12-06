@@ -18,6 +18,14 @@ hector_mapping:
 
     # TF
     pub_map_odom_transform: true      # map -> odom for Nav2 and explore_lite
+    # maze patch 0002 (patches/hector_slam). Hector works out map -> odom once
+    # per scan (5 Hz), stamped with the scan time, so it was often 0.3-0.4 s old
+    # when Nav2 looked it up. Nav2's local costmap allows 0.3 s, so goals were
+    # aborted at once with a TF error (102). Like slam_toolbox
+    # (transform_publish_period / transform_timeout), resend the latest one
+    # often, stamped a little ahead of now.
+    map_odom_publish_period: 0.02     # s; upstream: 0 (once per scan)
+    map_odom_future_date: 0.2         # s; upstream: 0
     pub_map_scanmatch_transform: false  # maze: true; an extra map -> scanmatcher_frame nobody uses
     use_tf_scan_transformation: true  # use the base_footprint -> base_scan offset
     use_tf_pose_start_estimate: false # the robot starts at the map origin

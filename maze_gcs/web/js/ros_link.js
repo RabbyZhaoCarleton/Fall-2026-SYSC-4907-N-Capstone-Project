@@ -53,8 +53,9 @@ export class RosLink {
       this.store.emit('toast', { level: 'good', text: `Connected to ${url}` });
       this._subscribeAll();
       this._advertiseAll();
-      this.syncClock();
-      this.refreshGraph();
+      // rosapi starts a moment after rosbridge: wait before the first query
+      // (otherwise rosbridge logs "Service /rosapi/... does not exist").
+      setTimeout(() => { this.syncClock(); this.refreshGraph(); }, 2000);
       this.timers.push(setInterval(() => this.syncClock(), 5000));
       this.timers.push(setInterval(() => this.refreshGraph(), 5000));
       // Heartbeat (NFR-8): twist_mux stops the robot if this stops arriving.
@@ -113,15 +114,29 @@ export class RosLink {
   }
   _pub(key, msg) { if (this.pubs[key]) this.pubs[key].publish(msg); }
 
+  /**
+   * Call a std_srvs/Trigger service from config.commands. If no node offers
+   * it (e.g. the real task_manager is not written yet), skip the call instead
+   * of letting rosbridge log an InvalidServiceException, and say so.
+   */
   _callTrigger(key) {
     const c = this.cfg.commands[key];
     return new Promise((resolve) => {
       if (!this.ros) return resolve({ ok: false, text: 'not connected' });
-      const srv = new ROSLIB.Service({ ros: this.ros, name: c.name, serviceType: c.type });
-      const timer = setTimeout(() => resolve({ ok: false, text: `${c.name}: no answer (is the node running?)` }), 4000);
-      srv.callService({}, (res) => { clearTimeout(timer); resolve({ ok: !!res.success, text: `${c.name}: ${res.message || (res.success ? 'ok' : 'refused')}` }); },
-        (err) => { clearTimeout(timer); resolve({ ok: false, text: `${c.name}: ${err}` }); });
+      this.ros.getServices((list) => {
+        if (!list.includes(c.name)) {
+          resolve({ ok: false, missing: true, text: `${c.name} is not offered by any node, so it was not called` });
+          return;
+        }
+        this._doCall(c, resolve);
+      }, () => this._doCall(c, resolve));
     });
+  }
+  _doCall(c, resolve) {
+    const srv = new ROSLIB.Service({ ros: this.ros, name: c.name, serviceType: c.type });
+    const timer = setTimeout(() => resolve({ ok: false, text: `${c.name}: no answer (is the node running?)` }), 4000);
+    srv.callService({}, (res) => { clearTimeout(timer); resolve({ ok: !!res.success, text: `${c.name}: ${res.message || (res.success ? 'ok' : 'refused')}` }); },
+      (err) => { clearTimeout(timer); resolve({ ok: false, text: `${c.name}: ${err}` }); });
   }
 
   /** Start the mission: resume exploration and call the task manager's start service. */
@@ -137,7 +152,11 @@ export class RosLink {
     this._pub('hold', { data: true });
     this._pub('explore_resume', { data: false });
     this._pub('teleop_cmd_vel', zeroTwist());
-    return this._callTrigger('stop_service');
+    const res = await this._callTrigger('stop_service');
+    // The hold lock and the exploration pause above already stop the robot;
+    // the service only tells the task manager. A missing service is not a failure.
+    if (res.missing) return { ok: true, text: `Holding position (Nav2 blocked, exploration paused). Note: ${res.text}.` };
+    return res;
   }
   async resume() {
     this.store.s.control.hold = false;

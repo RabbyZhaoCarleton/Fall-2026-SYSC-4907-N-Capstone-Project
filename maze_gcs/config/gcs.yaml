@@ -1,0 +1,116 @@
+# Ground control station (GCS) GUI settings.
+#
+# gcs_web_server reads this file and hands it to the web page as /config.json,
+# so changing a topic name here needs no change to the page's code: restart the
+# launch file (or just reload the page if you started it with --symlink-install).
+#
+# Every topic the GUI uses is listed here, with its message type. A topic that
+# nothing publishes is simply shown as "no data" in the GUI; nothing breaks.
+
+# ---------------------------------------------------------------- connection
+connection:
+  # Leave empty to use ws://<the host that served the page>:<rosbridge_port>.
+  # Set it when the page is opened from somewhere else, e.g. "ws://192.168.4.1:9090".
+  rosbridge_url: ""
+  rosbridge_port: 9090
+  # NFR-7: telemetry must reach the GCS within this many ms.
+  latency_target_ms: 500
+  # A topic is marked "stale" when nothing arrived for this many seconds.
+  stale_after_s: 3.0
+
+# ---------------------------------------------------------------- topics the GUI listens to
+topics:
+  map:              {name: /map,                          type: nav_msgs/msg/OccupancyGrid,          throttle_ms: 1000}
+  costmap:          {name: /global_costmap/costmap,       type: nav_msgs/msg/OccupancyGrid,          throttle_ms: 2000}
+  tf:               {name: /tf,                           type: tf2_msgs/msg/TFMessage,              throttle_ms: 0}
+  tf_static:        {name: /tf_static,                    type: tf2_msgs/msg/TFMessage,              throttle_ms: 0}
+  odom:             {name: /odom,                         type: nav_msgs/msg/Odometry,               throttle_ms: 50}
+  scan:             {name: /scan,                         type: sensor_msgs/msg/LaserScan,           throttle_ms: 100}
+  imu:              {name: /imu,                          type: sensor_msgs/msg/Imu,                 throttle_ms: 20}
+  joint_states:     {name: /joint_states,                 type: sensor_msgs/msg/JointState,          throttle_ms: 50}
+  cmd_vel:          {name: /cmd_vel,                      type: geometry_msgs/msg/Twist,             throttle_ms: 50}
+  battery:          {name: /battery_state,                type: sensor_msgs/msg/BatteryState,        throttle_ms: 1000}
+  camera:           {name: /camera/image_raw/compressed,  type: sensor_msgs/msg/CompressedImage,     throttle_ms: 150}
+  # Result of the GCS OpenCV classifier (proposal 2.3.3). Suggested format: a
+  # std_msgs/String holding JSON, see docs/gcs-gui-guide.md section 4.
+  classification:   {name: /gcs/classification,           type: std_msgs/msg/String,                 throttle_ms: 0}
+  explore_status:   {name: /explore/status,               type: explore_lite_msgs/msg/ExploreStatus, throttle_ms: 0}
+  explore_exits:    {name: /explore/exits,                type: explore_lite_msgs/msg/FrontierArray, throttle_ms: 0}
+  frontiers:        {name: /explore/frontier_states,      type: explore_lite_msgs/msg/FrontierArray, throttle_ms: 1000}
+  delivery_objects: {name: /delivery/objects,             type: maze_interfaces/msg/DeliveryObjectArray, throttle_ms: 0}
+  delivery_exits:   {name: /delivery/exits,               type: maze_interfaces/msg/ExitBinArray,    throttle_ms: 0}
+  delivery_plan:    {name: /delivery/plan,                type: maze_interfaces/msg/DeliveryPlan,    throttle_ms: 0}
+  plan_path:        {name: /delivery/plan_path,           type: nav_msgs/msg/Path,                   throttle_ms: 500}
+  nav_path:         {name: /plan,                         type: nav_msgs/msg/Path,                   throttle_ms: 500}
+  mission_status:   {name: /delivery/mission_status,      type: std_msgs/msg/String,                 throttle_ms: 0}
+  # Optional: anything that detects a collision (e.g. the IMU collision check
+  # of proposal 2.3.1) can publish a std_msgs/String here; each message counts as one.
+  collision:        {name: /safety/collision,             type: std_msgs/msg/String,                 throttle_ms: 0}
+  rosout:           {name: /rosout,                       type: rcl_interfaces/msg/Log,              throttle_ms: 0}
+
+# ---------------------------------------------------------------- what the GUI publishes / calls (FR-11)
+commands:
+  # Manual drive (override). With safety_mux.launch.py running, twist_mux gives
+  # this topic priority over Nav2, so the robot follows the GUI while you drive.
+  teleop_cmd_vel:   {name: /gcs/cmd_vel_teleop,   type: geometry_msgs/msg/Twist}
+  # Software emergency stop (std_msgs/Bool, true = stopped). twist_mux "lock":
+  # while it is true, no velocity command reaches the motors. The physical
+  # e-stop switch on the robot still cuts motor power on its own.
+  estop:            {name: /gcs/estop,            type: std_msgs/msg/Bool}
+  # Controlled stop / hold (std_msgs/Bool). Lower-priority lock than the e-stop.
+  hold:             {name: /gcs/hold,             type: std_msgs/msg/Bool}
+  # Sent twice per second. twist_mux stops the robot if it stops arriving (NFR-8).
+  heartbeat:        {name: /gcs/heartbeat,        type: std_msgs/msg/Bool}
+  # explore_lite pause / resume (std_msgs/Bool: false = pause, true = resume).
+  explore_resume:   {name: /explore/resume,       type: std_msgs/msg/Bool}
+  # std_srvs/srv/Trigger services. The real task_manager should offer the same two.
+  start_service:    {name: /mock_task_manager/start, type: std_srvs/srv/Trigger}
+  stop_service:     {name: /task_manager/stop,       type: std_srvs/srv/Trigger}
+
+# ---------------------------------------------------------------- robot
+robot:
+  map_frame: map
+  odom_frame: odom
+  base_frame: base_link
+  # Mecanum geometry, same values as motor_comms/PiLogic.py and the ESP32 firmware.
+  wheel_radius: 0.040      # m
+  lx: 0.075                # m, half the wheelbase (front-back)
+  ly: 0.10                 # m, half the track width (left-right)
+  footprint: [0.30, 0.25]  # m, length x width, for drawing the robot on the map
+  # Names of the four wheel joints in /joint_states. Joints with other names
+  # (e.g. the 2-wheel simulation) are still shown, as extra wheels.
+  wheel_joints:
+    front_left:  front_left_wheel_joint
+    front_right: front_right_wheel_joint
+    rear_left:   rear_left_wheel_joint
+    rear_right:  rear_right_wheel_joint
+  max_wheel_speed: 10.0    # rad/s, full scale of the wheel gauges (0.4 m/s at r = 4 cm)
+  cruise_speed: 0.30       # m/s (team decision)
+
+# ---------------------------------------------------------------- manual drive limits
+teleop:
+  max_linear: 0.20         # m/s
+  max_angular: 1.0         # rad/s
+  rate_hz: 10
+
+# ---------------------------------------------------------------- battery (3S LiPo, 5200 mAh)
+battery:
+  cells: 3
+  full_v: 12.6
+  nominal_v: 11.1
+  warn_v: 10.8             # 3.6 V per cell
+  critical_v: 10.2         # 3.4 V per cell: land the robot now
+  capacity_ah: 5.2
+
+# ---------------------------------------------------------------- mission targets (proposal 2.7)
+mission:
+  time_limit_s: 1800       # NFR-4: full task within 30 minutes
+  expected_exits: 3        # number of object classes = number of exits to find
+  max_collisions: 1        # NFR-6
+
+# ---------------------------------------------------------------- collision check (proposal 2.3.1)
+collision:
+  # The GUI flags a possible collision when the robot's horizontal deceleration
+  # jumps above this while it is being told to move. Tune during testing.
+  decel_threshold: 4.0     # m/s^2
+  min_cmd_speed: 0.05      # m/s, below this the robot is "not moving" and spikes are ignored

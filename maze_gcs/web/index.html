@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maze Robot – Ground Control Station</title>
+<link rel="stylesheet" href="css/gcs.css">
+<!-- roslib 1.4.1 (BSD-2-Clause), vendored so the GUI works without internet
+     on the lab network. Gives the global ROSLIB used by js/ros_link.js. -->
+<script src="vendor/roslib.min.js"></script>
+</head>
+<body class="mode-simple">
+
+<!-- ===================================================================== top bar -->
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div>
+      <div class="brand-title">Maze Robot GCS</div>
+      <div class="brand-sub">SYSC 4907 N · ground control station</div>
+    </div>
+  </div>
+
+  <div class="topbar-group" title="Where the data comes from">
+    <span class="label">Data</span>
+    <div class="seg" id="sourceSeg">
+      <button data-source="demo">Demo</button>
+      <button data-source="live">Live robot</button>
+    </div>
+  </div>
+
+  <div class="topbar-group">
+    <span class="pill" id="connPill"><span class="dot"></span><span id="connText">—</span></span>
+    <span class="pill dev-only" id="latencyPill" title="Telemetry latency (NFR-7 target ≤ 500 ms)">—</span>
+  </div>
+
+  <div class="topbar-spacer"></div>
+
+  <div class="topbar-group">
+    <span class="label">View</span>
+    <div class="seg" id="modeSeg">
+      <button data-mode="simple" title="Plain-language summary">Simple</button>
+      <button data-mode="dev" title="Topics, raw values, rates, logs">Developer</button>
+    </div>
+    <button class="icon-btn" id="themeBtn" title="Light / dark theme" aria-label="Toggle theme">◐</button>
+  </div>
+
+  <button class="estop" id="estopBtn" title="Software emergency stop (Space). Blocks every velocity command.">
+    <span class="estop-ring"></span><span id="estopText">E-STOP</span>
+  </button>
+</header>
+
+<!-- ===================================================================== live connection form -->
+<div class="banner" id="liveBanner" hidden>
+  <span>rosbridge URL</span>
+  <input id="rosUrl" spellcheck="false" size="28">
+  <button class="btn" id="connectBtn">Connect</button>
+  <span class="muted" id="liveHint">Start it with <code>ros2 launch maze_gcs gcs.launch.py</code></span>
+</div>
+
+<!-- ===================================================================== demo controls -->
+<div class="banner demo" id="demoBanner" hidden>
+  <span class="tag">DEMO</span>
+  <span>Simulated robot in a random 3 m × 3 m maze — no ROS needed.</span>
+  <span class="label">Speed</span>
+  <div class="seg small" id="simSpeedSeg">
+    <button data-speed="1">1×</button><button data-speed="3">3×</button>
+    <button data-speed="8">8×</button><button data-speed="20">20×</button>
+  </div>
+  <button class="btn ghost" id="newMazeBtn">New maze</button>
+  <button class="btn ghost" id="bumpBtn" title="Inject a wall hit to test the IMU collision check">Simulate bump</button>
+</div>
+
+<!-- ===================================================================== always-visible mission strip -->
+<div class="strip" id="strip"></div>
+
+<div class="layout">
+  <!-- =================================================================== tabs -->
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <button data-tab="overview"><span class="ti">◎</span>Overview</button>
+    <button data-tab="map"><span class="ti">▦</span>Maze map</button>
+    <button data-tab="objects"><span class="ti">▣</span>Objects &amp; queue</button>
+    <button data-tab="wheels"><span class="ti">⊕</span>Wheels &amp; motors</button>
+    <button data-tab="lidar"><span class="ti">◌</span>LiDAR</button>
+    <button data-tab="imu"><span class="ti">⟲</span>IMU</button>
+    <button data-tab="camera"><span class="ti">◫</span>Camera</button>
+    <button data-tab="system"><span class="ti">⚡</span>Power &amp; system</button>
+    <button data-tab="topics" class="dev-only"><span class="ti">≡</span>Topics &amp; logs</button>
+    <div class="tabs-foot">
+      <div class="kbd-help"><b>Keys</b><br>1–9 tabs · Space E-stop<br>W/S A/D Q/E drive (when enabled)</div>
+    </div>
+  </nav>
+
+  <!-- =================================================================== pages (filled by js/views/*) -->
+  <main id="pages">
+    <section class="page" id="page-overview"></section>
+    <section class="page" id="page-map"></section>
+    <section class="page" id="page-objects"></section>
+    <section class="page" id="page-wheels"></section>
+    <section class="page" id="page-lidar"></section>
+    <section class="page" id="page-imu"></section>
+    <section class="page" id="page-camera"></section>
+    <section class="page" id="page-system"></section>
+    <section class="page" id="page-topics"></section>
+  </main>
+</div>
+
+<div class="tooltip" id="tooltip" hidden></div>
+<div class="toast-wrap" id="toasts"></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

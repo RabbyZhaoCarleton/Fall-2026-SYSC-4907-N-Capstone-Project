@@ -1,0 +1,34 @@
+# twist_mux for the maze robot (used by launch/safety_mux.launch.py).
+#
+# Inputs: the highest-priority input that has published within its timeout wins.
+# Locks:  while a lock is active, inputs with a LOWER priority than the lock are
+#         blocked. A lock is active when its topic says true, or (if timeout > 0)
+#         when nothing arrived on it for `timeout` seconds.
+twist_mux:
+  ros__parameters:
+    # Plain geometry_msgs/Twist in and out, like the ESP32 bridge
+    # (motor_comms/PiLogic.py) and Nav2 on Jazzy by default. twist_mux on
+    # Jazzy would otherwise default to TwistStamped.
+    use_stamped: false
+    topics:
+      navigation:
+        topic: /cmd_vel_nav           # Nav2 output (remap it, see safety_mux.launch.py)
+        timeout: 0.5
+        priority: 10
+      gcs_teleop:
+        topic: /gcs/cmd_vel_teleop    # GUI manual drive (override)
+        timeout: 0.5
+        priority: 100
+    locks:
+      gcs_hold:
+        topic: /gcs/hold              # GUI "Stop": hold Nav2, manual drive still allowed
+        timeout: 0.0
+        priority: 50
+      gcs_link:
+        topic: /gcs/heartbeat         # GUI sends false at 2 Hz; silence for 10 s = stop (NFR-8)
+        timeout: 10.0
+        priority: 200
+      gcs_estop:
+        topic: /gcs/estop             # GUI E-STOP: blocks everything
+        timeout: 0.0
+        priority: 255

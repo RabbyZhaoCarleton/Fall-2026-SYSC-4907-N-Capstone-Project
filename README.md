@@ -8,6 +8,7 @@ An autonomous robot that maps an unknown grid maze with a 2D lidar (SLAM), plans
 | `maze_navigation` | slam_toolbox, Nav2 and explore_lite configuration |
 | `maze_bringup` | Hardware drivers and launch files for the real robot |
 | `maze_sim` | Gazebo worlds, maze generator, simulation launch files |
+| `maze_gcs` | Ground control station web GUI (map, objects, wheels, sensors, start/stop/e-stop); see `maze_gcs/docs/gcs-gui-guide.md` |
 
 ## Setup
 

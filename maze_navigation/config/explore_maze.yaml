@@ -30,6 +30,12 @@
     # drives to it again. exit_settle_time lets the map catch up first.
     exit_reach_distance: 0.4     # m
     exit_settle_time: 4.0        # s
+    # Nav2 can reach its goal while the frontier, which shifts as the map grows,
+    # is still further on. One still within this distance (around walls) is
+    # retried at once, as another attempt, instead of postponed (patch 0009).
+    # Postponing it sent the robot across the maze, leaving a frontier 0.7 m away.
+    # 0 turns this off.
+    retry_near_distance: 1.0     # m
     # How close a frontier must be to a remembered one to count as the same.
     frontier_match_radius: 0.3   # m
 

@@ -33,7 +33,8 @@ global_planner:
     smoothing_max_kappa: 0.9            # 0..1; straightened routes may not pass cells costlier than this
 
     # ---------------------------------------------------------- time model
-    # The real robot: 4WD mecanum chassis, Cytron MDD10A drivers, 3S 11.1 V LiPo.
+    # The real robot: 4WD mecanum chassis, 2x Cytron MDDRC10 drivers (RC pulse input,
+    # one channel per wheel), 3S 11.1 V LiPo.
     # Tune these from the "estimated ... took ..." lines the task manager logs.
     # Values marked (assumed) have not been measured yet.
     cruise_speed: 0.3                   # m/s top speed on straight runs (team's chosen cruising speed)

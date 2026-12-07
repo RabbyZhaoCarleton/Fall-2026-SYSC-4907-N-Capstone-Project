@@ -1,7 +1,7 @@
 """Centralised hardware pinout for the maze robot.
 
 SINGLE SOURCE OF TRUTH: every pin used anywhere in the codebase is looked up here by a
-logical name (e.g. "MOTOR_FL_PWM"), never by a raw number. When the final layout is
+logical name (e.g. "MOTOR_FL_RC"), never by a raw number. When the final layout is
 decided (Raspberry Pi 5 header, ESP32, or another microcontroller) edit ONLY this file.
 
 Each pin is tagged with its required type, e.g. "PWM Output", "Digital Input",
@@ -10,7 +10,9 @@ pin for a function that does not match its tag, catching wiring/config bugs earl
 
 !!! ALL PIN NUMBERS BELOW ARE PLACEHOLDERS / SUGGESTIONS. Modify them to match your final
 !!! Raspberry Pi 5 or external-microcontroller wiring. Architecture follows the proposal:
-!!!   ESP32  -> motors (Cytron MDD10A), encoders, IMU, battery sense, E-stop
+!!!   ESP32  -> motors (2x Cytron MDDRC10), encoders, IMU, battery sense, E-stop
+!!! The motor and encoder pins match the team's wiring (Encoder_Wiring_Map.pdf, as used by
+!!! arduino/drive_test.ino on main). The others are still suggestions.
 !!!   RPi 5  -> PCA9685 servo driver (I2C), status LED, spare E-stop mirror
 """
 import sys
@@ -47,32 +49,43 @@ def _pin(number: int, ptype: PinType, note: str = "") -> dict:
 #   * GPIO 16/17 are used by PSRAM on WROVER modules - change if you use one
 # --------------------------------------------------------------------------------------
 ESP32_PINOUT: Dict[str, dict] = {
-    # --- Mecanum drive: Cytron MDD10A takes one PWM + one DIR per motor --------------
-    "MOTOR_FL_PWM": _pin(25, PinType.PWM_OUTPUT, "Front-left speed"),
-    "MOTOR_FR_PWM": _pin(26, PinType.PWM_OUTPUT, "Front-right speed"),
-    "MOTOR_RL_PWM": _pin(27, PinType.PWM_OUTPUT, "Rear-left speed"),
-    "MOTOR_RR_PWM": _pin(14, PinType.PWM_OUTPUT, "Rear-right speed"),
-    "MOTOR_FL_DIR": _pin(33, PinType.DIGITAL_OUTPUT, "Front-left direction"),
-    "MOTOR_FR_DIR": _pin(19, PinType.DIGITAL_OUTPUT, "Front-right direction"),
-    "MOTOR_RL_DIR": _pin(18, PinType.DIGITAL_OUTPUT, "Rear-left direction"),
-    "MOTOR_RR_DIR": _pin(5,  PinType.DIGITAL_OUTPUT, "Rear-right direction (strapping pin)"),
+    # --- Mecanum drive: 2x Cytron MDDRC10 in INDEPENDENT mode ------------------------
+    # The MDDRC10 is an R/C motor driver: each channel takes ONE signal wire carrying a
+    # standard R/C servo pulse, not PWM + DIR like the MDD10A in the proposal.
+    #   50 Hz frame, 1000 us = full reverse, 1500 us = stop, 2000 us = full forward
+    #   (drive_test.ino: dead band about 1500 +/- 35 us; left-side motors are wired
+    #   mirrored, so their sign is inverted in firmware; throttle capped at 0.70 because
+    #   the motors are rated 9 V on a 12.6 V pack).
+    # Mode switch on both boards = Independent (RC1 = one motor, RC2 = the other).
+    # Left board drives the left wheels, right board the right wheels.
+    # Leave each board's RC-header +5V pin UNCONNECTED (the ESP32 has its own supply);
+    # connect only signal and GND.
+    # Send 1500 us (stop) before the battery is connected: the driver must see "stop"
+    # at power-up.
+    "MOTOR_FL_RC": _pin(18, PinType.PWM_OUTPUT, "Front-left  -> left MDDRC10 RC1 (50 Hz R/C pulse)"),
+    "MOTOR_RL_RC": _pin(19, PinType.PWM_OUTPUT, "Rear-left   -> left MDDRC10 RC2 (50 Hz R/C pulse)"),
+    "MOTOR_FR_RC": _pin(16, PinType.PWM_OUTPUT, "Front-right -> right MDDRC10 RC1 (PSRAM pin on WROVER)"),
+    "MOTOR_RR_RC": _pin(17, PinType.PWM_OUTPUT, "Rear-right  -> right MDDRC10 RC2 (PSRAM pin on WROVER)"),
 
     # --- Quadrature encoders (2 channels x 4 motors). 34/35/36/39 are input-only. ----
+    # Encoder VCC to the 3V3 bus (the encoder boards have their own pull-ups).
     "ENC_FL_A": _pin(34, PinType.DIGITAL_INPUT, "Front-left encoder A"),
     "ENC_FL_B": _pin(35, PinType.DIGITAL_INPUT, "Front-left encoder B"),
-    "ENC_FR_A": _pin(36, PinType.DIGITAL_INPUT, "Front-right encoder A"),
-    "ENC_FR_B": _pin(39, PinType.DIGITAL_INPUT, "Front-right encoder B"),
-    "ENC_RL_A": _pin(16, PinType.DIGITAL_INPUT, "Rear-left encoder A (PSRAM conflict on WROVER)"),
-    "ENC_RL_B": _pin(17, PinType.DIGITAL_INPUT, "Rear-left encoder B (PSRAM conflict on WROVER)"),
-    "ENC_RR_A": _pin(4,  PinType.DIGITAL_INPUT, "Rear-right encoder A"),
-    "ENC_RR_B": _pin(13, PinType.DIGITAL_INPUT, "Rear-right encoder B"),
+    "ENC_RL_A": _pin(36, PinType.DIGITAL_INPUT, "Rear-left encoder A"),
+    "ENC_RL_B": _pin(39, PinType.DIGITAL_INPUT, "Rear-left encoder B"),
+    "ENC_FR_A": _pin(32, PinType.DIGITAL_INPUT, "Front-right encoder A"),
+    "ENC_FR_B": _pin(33, PinType.DIGITAL_INPUT, "Front-right encoder B"),
+    "ENC_RR_A": _pin(25, PinType.DIGITAL_INPUT, "Rear-right encoder A"),
+    "ENC_RR_B": _pin(26, PinType.DIGITAL_INPUT, "Rear-right encoder B"),
 
     # --- IMU (GY-BNO055) on I2C0 -----------------------------------------------------
     "IMU_SDA": _pin(21, PinType.I2C_SDA, "BNO055 SDA"),
     "IMU_SCL": _pin(22, PinType.I2C_SCL, "BNO055 SCL"),
 
     # --- Power / safety --------------------------------------------------------------
-    "BATTERY_SENSE": _pin(32, PinType.ANALOG_INPUT, "Battery voltage divider (ADC1)"),
+    # ADC1 (32-39) is now all encoders, so this is an ADC2 pin. ADC2 reads fine as long
+    # as the ESP32's Wi-Fi stays off, which it does: it talks to the Pi over USB serial.
+    "BATTERY_SENSE": _pin(4, PinType.ANALOG_INPUT, "Battery voltage divider (ADC2: keep Wi-Fi off)"),
     "ESTOP_SWITCH": _pin(23, PinType.DIGITAL_INPUT, "Emergency stop (active-low, pull-up)"),
     "STATUS_LED": _pin(2, PinType.DIGITAL_OUTPUT, "On-board LED (strapping pin)"),
 }

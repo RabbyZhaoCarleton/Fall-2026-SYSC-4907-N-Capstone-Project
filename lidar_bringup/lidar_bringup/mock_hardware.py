@@ -80,10 +80,12 @@ def main() -> None:
 
     def step() -> None:
         t["i"] += 1
-        duty = 0.5 + 0.5 * math.sin(t["i"] / 10.0)
+        # MDDRC10 R/C input: speed -1..1 -> 1000..2000 us pulse in a 20 ms (50 Hz)
+        # frame, written as a PWM duty cycle (1500 us = stop = 7.5 % duty).
+        speed = math.sin(t["i"] / 10.0)
+        pulse_us = 1500 + 500 * speed
         for wheel in ("FL", "FR", "RL", "RR"):
-            hw.write_pwm(f"MOTOR_{wheel}_PWM", duty)
-            hw.write_digital(f"MOTOR_{wheel}_DIR", duty > 0.5)
+            hw.write_pwm(f"MOTOR_{wheel}_RC", pulse_us / 20000.0)
             hw.read_digital(f"ENC_{wheel}_A")
             hw.read_digital(f"ENC_{wheel}_B")
         hw.read_analog("BATTERY_SENSE")

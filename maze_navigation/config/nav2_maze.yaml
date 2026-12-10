@@ -240,6 +240,17 @@ local_costmap:
       # DWB checks its trajectories with this outline.
       footprint: "[[0.11, 0.125], [0.11, -0.125], [-0.11, -0.125], [-0.11, 0.125]]"
       plugins: ["obstacle_layer", "voxel_layer", "recovery_layer", "inflation_layer"]
+      # Probable and confirmed maze exits from explore_lite (patch 0012): a
+      # keepout mask, lethal on each exit's opening. A filter runs after every
+      # layer, inflation too, so it marks only those cells: the robot can still
+      # drive up to an opening to check it, but no path or trajectory crosses
+      # it. maze.launch.py disables it when explore_lite isn't running.
+      filters: ["exit_keepout"]
+      exit_keepout:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: /explore/exit_filter_info
+        transform_tolerance: 0.5
       # Virtual walls from maze_recovery's collision_recovery: where the robot
       # hit something the lidar can't see (a wall below its scan plane). A
       # separate obstacle layer, so lidar raytracing never clears them; marked
@@ -346,6 +357,17 @@ global_costmap:
       # found no path (208) within 0.06 s, 20 times, even back to the start.
       # The local costmap keeps the live layers for avoiding obstacles.
       plugins: ["static_layer", "recovery_layer", "inflation_layer"]
+      # Probable and confirmed maze exits from explore_lite (patch 0012): a
+      # keepout mask, lethal on each exit's opening. A filter runs after every
+      # layer, inflation too, so it marks only those cells: the robot can still
+      # drive up to an opening to check it, but no path or trajectory crosses
+      # it. maze.launch.py disables it when explore_lite isn't running.
+      filters: ["exit_keepout"]
+      exit_keepout:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: /explore/exit_filter_info
+        transform_tolerance: 0.5
       # Virtual walls from maze_recovery's collision_recovery: where the robot
       # hit something the lidar can't see (a wall below its scan plane). A
       # separate obstacle layer, so lidar raytracing never clears them; marked
@@ -419,11 +441,16 @@ planner_server:
       # corridor (NavFn used the same value; with 0.5 it spammed "worldToMap
       # failed", 640 lines in run 2026-12-03_22-50-40).
       tolerance: 0.2
-      # Plan only through known free space. explore_lite sends a known free
-      # cell next to each frontier (patch 0010), so goals no longer lie in
-      # unexplored space. With true, paths cut through unknown cells and round
-      # the outside of the maze (run 2026-12-06_13-25-22).
-      allow_unknown: false
+      # Plan through unknown space too. With false, a frontier goal whose only
+      # mapped way in was a free strip narrower than robot_radius allows (the
+      # far side of the corridor still unmapped) had no path at all: error
+      # 208 in ~0.03 s, again and again (runs 2026-12-10_00-39-05 and
+      # 00-58-14). With true alone, paths left the maze through an exit and
+      # ran round the outside (run 2026-12-06_13-25-22), so explore_lite keeps
+      # every probable and confirmed exit out of both costmaps (exit_keepout
+      # below; patch 0012). maze.launch.py sets this back to false when
+      # explore_lite isn't running, as nothing then marks the exits.
+      allow_unknown: true
       # End the path facing along its last segment instead of the goal's yaw.
       # explore_lite always sends yaw 0, and the shim (rotate_to_goal_heading)
       # turned the robot in place to face map east at every goal, 70-90° off

@@ -78,6 +78,29 @@ collision_recovery:
     stuck_max_repeats: 3
     stuck_repeat_radius: 0.15       # m
 
+    # ------------------------------------------- back from beyond a maze exit
+    # Nav2 plans through unknown space, and explore_lite keeps every probable
+    # and confirmed maze exit out of its costmaps (exit_keepout), so no path
+    # crosses one. Should the robot get past one anyway: once explore_lite's
+    # exit mask (exit_mask_topic) marks an exit, being on unmapped ground
+    # (map_topic) for unknown_confirm_time means the robot has left the maze.
+    # Inside, the lidar maps the floor around it within a map update (its cell
+    # was unknown in 2 of 558 samples over two runs, one sample each). It then
+    # stops, pauses exploring, and drives back along its path history until it
+    # and everything within known_margin is mapped: the nearest mapped ground
+    # on the way it came. Then it centres in that cell and resumes. A return
+    # that ends still off the map (return_max_distance, return_timeout, the
+    # end of the history, a wall behind) is tried again after resuming, up to
+    # return_max_attempts times in a row.
+    return_from_unknown: true
+    map_topic: map
+    exit_mask_topic: explore/exit_mask
+    unknown_confirm_time: 1.5       # s
+    known_margin: 0.10              # m
+    return_max_distance: 3.0        # m along the path history
+    return_timeout: 60.0            # s
+    return_max_attempts: 3
+
     # ------------------------------------------------------------- backing up
     stop_time: 0.5                  # s standing still before backing up
     backup_speed: 0.08              # m/s

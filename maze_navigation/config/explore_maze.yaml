@@ -59,6 +59,12 @@
     # cuts off nothing (the lidar maps nothing outside); that one cut off
     # 0.045 m². This allows for a few stray cells.
     bar_max_cut_off_area: 0.01   # m²
+    # Publish every probable and confirmed exit as a keepout mask
+    # (explore/exit_mask) that nav2_maze.yaml's exit_keepout filters read, so
+    # Nav2, which plans through unknown space, never crosses one (patch 0012).
+    # Like closing exits above, an opening that would also cut off mapped space
+    # (bar_max_cut_off_area) waits until its frontier has shrunk to it.
+    exit_keepout: true
     # How close a frontier must be to a remembered one to count as the same.
     frontier_match_radius: 0.3   # m
 

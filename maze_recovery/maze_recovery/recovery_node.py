@@ -23,6 +23,12 @@ can drive into it. This node:
 It does the same, without the virtual wall, when the robot is stuck: Nav2 has
 failed stuck_failures goals in a row for reasons on the robot's side.
 
+And when the robot has left the maze: once explore_lite has found a maze exit
+(probable or confirmed; its exit keepout mask marks one), being on unmapped
+ground for unknown_confirm_time means it crossed one. It then drives back along
+its path history until it is on mapped ground again, the nearest mapped ground
+on the way it came, moves to the centre of that cell and resumes exploring.
+
 State: MONITORING -> STOPPING -> BACKING_UP -> CENTRING -> RESUMING -> MONITORING.
 """
 
@@ -36,7 +42,7 @@ from action_msgs.srv import CancelGoal
 from geometry_msgs.msg import Point, PointStamped, PoseStamped, TwistStamped, Vector3Stamped
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
-from nav_msgs.msg import Path
+from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -54,6 +60,7 @@ from maze_recovery.backtrack import (FollowerParams, PathFollower, PathHistory,
 from maze_recovery.detection import (CollisionDetector, DetectorParams, StallDetector,
                                      StallParams)
 from maze_recovery.goals import ABORTED, GoalFailureCounter
+from maze_recovery.known_space import Grid, mask_has_exits, on_known_ground, UnknownWatch
 from maze_recovery.virtual_walls import (GridParams, contact_point, segment_points,
                                          wall_segment)
 
@@ -162,6 +169,15 @@ class CollisionRecovery(Node):
             origin_y=d('grid_origin_y', 0.25).value,
         )
         self.history_spacing = d('history_spacing', 0.02).value
+        # back to mapped ground after crossing a maze exit
+        self.return_enabled = d('return_from_unknown', True).value
+        map_topic = d('map_topic', 'map').value
+        exit_mask_topic = d('exit_mask_topic', 'explore/exit_mask').value
+        self.unknown_confirm = d('unknown_confirm_time', 1.5).value
+        self.known_margin = d('known_margin', 0.10).value
+        self.return_max = d('return_max_distance', 3.0).value
+        self.return_timeout = d('return_timeout', 60.0).value
+        self.return_max_attempts = d('return_max_attempts', 3).value
         log_file = d('collision_log', '~/maze_runs/collisions.csv').value
         self.log_file = os.path.expanduser(log_file) if log_file else ''
 
@@ -190,6 +206,12 @@ class CollisionRecovery(Node):
         self.centre_target = None
         self.clear_futures = []
         self.cancelled_goals = set()   # goal ids cancelled because they started mid-recovery
+        self.cause = None              # what started the current recovery
+        self.map = None                # latest SLAM map (Grid)
+        self.exits_known = False       # explore_lite's exit mask marks an exit
+        self.unknown_watch = UnknownWatch(self.unknown_confirm)
+        self.return_failures = 0       # returns in a row that ended still off the map
+        self.return_suppressed = False
 
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
@@ -217,6 +239,12 @@ class CollisionRecovery(Node):
         self.clear_clients = [self.create_client(ClearEntireCostmap, srv) for srv in clear_services]
 
         self.create_subscription(TwistStamped, cmd_in, self.on_cmd, 10)
+        if self.return_enabled:
+            # volatile: matches the map publisher whatever its durability
+            self.create_subscription(OccupancyGrid, map_topic, self.on_map, 1)
+            mask_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            self.create_subscription(OccupancyGrid, exit_mask_topic, self.on_exit_mask,
+                                     mask_qos)
         self.create_subscription(Imu, imu_topic, self.on_imu, qos_profile_sensor_data)
         self.create_subscription(LaserScan, scan_topic, self.on_scan, qos_profile_sensor_data)
         self.create_timer(0.05, self.control_step)
@@ -228,6 +256,7 @@ class CollisionRecovery(Node):
             f'Collision recovery ready: {cmd_in} -> {cmd_out}, IMU {imu_topic}, '
             f'stall detection {"on" if self.stall_enabled else "off"}, '
             f'stuck recovery {stuck}, '
+            f'return from unmapped ground {"on" if self.return_enabled else "off"}, '
             f'resume exploration {"on" if self.resume_exploration else "off"}')
 
     # ------------------------------------------------------------------ helpers
@@ -323,6 +352,35 @@ class CollisionRecovery(Node):
             self.trigger('stall', 'commanded to move but the lidar ranges stayed the same '
                                   f'over {self.stall.p.travel:.2f} m of commanded travel')
 
+    # ------------------------------------------------------- off the map
+    def on_map(self, msg):
+        i = msg.info
+        self.map = Grid(i.origin.position.x, i.origin.position.y, i.resolution,
+                        i.width, i.height, msg.data)
+
+    def on_exit_mask(self, msg):
+        known = mask_has_exits(msg.data)
+        if known and not self.exits_known:
+            self.get_logger().info('A maze exit was found: from now on, leaving the mapped '
+                                   'ground means the robot crossed it, and it is brought back.')
+        self.exits_known = known
+
+    def check_off_map(self, pose, now):
+        """While monitoring: start a return if the robot has crossed a maze exit."""
+        if not (self.return_enabled and self.exits_known and self.map is not None
+                and pose is not None):
+            self.unknown_watch.reset()
+            return
+        known = self.map.value(pose[0], pose[1]) >= 0
+        if known and (self.return_failures or self.return_suppressed):
+            self.return_failures, self.return_suppressed = 0, False
+        if (self.unknown_watch.update(now, not known) and now >= self.cooldown_until
+                and not self.return_suppressed):
+            seconds = self.unknown_watch.duration(now)
+            self.trigger('off_map', f'on unmapped ground for {seconds:.1f} s after a maze '
+                                    'exit was found: it crossed an exit',
+                         collision=False)
+
     # ------------------------------------------------------------- stuck goals
     def on_goal_status(self, action, msg):
         for st in msg.status_list:
@@ -404,6 +462,8 @@ class CollisionRecovery(Node):
         collision=False (stuck): no contact point or virtual wall, and the way
         back is driven in whichever direction it leads (the robot wasn't moving).
         """
+        self.cause = cause
+        self.unknown_watch.reset()
         direction = self.detector.direction() if collision else None
         if collision and direction is None:
             direction = (1.0, 0.0)
@@ -449,6 +509,10 @@ class CollisionRecovery(Node):
             where = f'at ({cx:.2f}, {cy:.2f}) ' if cx is not None else ''
             self.get_logger().warn(f'Collision #{self.collision_count} {where}detected by '
                                    f'{cause}: {detail}. Stopping and backing up; {note}.')
+        elif cause == 'off_map':
+            where = f' at ({pose[0]:.2f}, {pose[1]:.2f})' if pose is not None else ''
+            self.get_logger().warn(f'Left the maze{where}: {detail}. Stopping and driving back '
+                                   'along the path history to the nearest mapped ground.')
         else:
             where = f' at ({pose[0]:.2f}, {pose[1]:.2f})' if pose is not None else ''
             self.get_logger().warn(f'Stuck{where}: {detail}. Stopping and backing up along '
@@ -461,7 +525,8 @@ class CollisionRecovery(Node):
         # after the start), carry on straight back from its end; the wall check
         # stops it short of a wall. When stuck, only the history is followed:
         # straight back from a standstill could be straight into a wall.
-        path = self.history.backtrack(self.max_backup + 0.2)
+        limit = self.return_max if cause == 'off_map' else self.max_backup
+        path = self.history.backtrack(limit + 0.2)
         if pose is not None and not path:
             path = [(pose[0], pose[1])]
         if pose is not None and direction is not None:
@@ -491,7 +556,9 @@ class CollisionRecovery(Node):
                 > 2 * self.stuck_repeat_radius):
             self.stuck_suppressed = False
             self.stuck_spot, self.stuck_repeats = None, 0
-        if self.state == STOPPING:
+        if self.state == MONITORING:
+            self.check_off_map(pose, now)
+        elif self.state == STOPPING:
             self.send_cmd(0.0, 0.0)
             if elapsed >= self.stop_time:
                 self.set_state(BACKING_UP)
@@ -528,7 +595,14 @@ class CollisionRecovery(Node):
                                              pose[1] - self.last_backup_pose[1])
         self.last_backup_pose = pose
         d = wall_distances(self.scan_points, self.half_length, self.half_width)
-        if self.backup_travel >= self.min_backup:
+        off_map = self.cause == 'off_map'
+        if off_map:
+            # Only mapped ground ends it: the robot is back inside the maze.
+            if self.map is not None and on_known_ground(self.map, pose[0], pose[1],
+                                                        self.known_margin):
+                self.finish_backup('back on mapped ground')
+                return
+        elif self.backup_travel >= self.min_backup:
             if is_centred(d, self.wall_range, self.centre_tolerance):
                 self.finish_backup('equally far from two opposite walls')
                 return
@@ -537,10 +611,11 @@ class CollisionRecovery(Node):
                                            g.origin_y, self.cell_centre_tolerance):
                 self.finish_backup('at the centre of a maze cell')
                 return
-        if self.backup_travel >= self.max_backup:
-            self.finish_backup(f'backed up the maximum {self.max_backup:.2f} m')
+        limit = self.return_max if off_map else self.max_backup
+        if self.backup_travel >= limit:
+            self.finish_backup(f'backed up the maximum {limit:.2f} m')
             return
-        if elapsed > self.backup_timeout:
+        if elapsed > (self.return_timeout if off_map else self.backup_timeout):
             self.finish_backup('timed out')
             return
         v, w, done = self.follower.step(*pose)  # also settles the direction if open
@@ -557,6 +632,21 @@ class CollisionRecovery(Node):
         self.send_cmd(0.0, 0.0)
         self.get_logger().info(f'Stopped backing up after {self.backup_travel:.2f} m: {reason}.')
         pose = self.lookup_pose() or self.pose
+        if self.cause == 'off_map':
+            back = (pose is not None and self.map is not None
+                    and self.map.value(pose[0], pose[1]) >= 0)
+            if back:
+                self.return_failures = 0
+            else:
+                self.return_failures += 1
+                if self.return_failures >= self.return_max_attempts:
+                    self.return_suppressed = True
+                    self.get_logger().error(
+                        f'Could not get back onto mapped ground in {self.return_failures} '
+                        'tries. Not trying again until the robot is back on it.')
+                else:
+                    self.get_logger().warn('Still on unmapped ground after driving back; '
+                                           'trying again after resuming.')
         g = self.grid
         if (centre and self.centre_after and g.snap and pose is not None
                 and not near_cell_centre(pose[0], pose[1], g.cell_size, g.origin_x, g.origin_y,

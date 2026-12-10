@@ -100,14 +100,25 @@ def start_nav_and_explore(context):
     if nav or explore:
         if not os.path.isfile(nav_params):
             raise RuntimeError(f'Nav2 params file not found: {nav_params}')
+        rewrites = {}
         if is_true(LaunchConfiguration('recovery').perform(context)):
             actions += start_recovery(context, explore, use_sim_time)
             # collision_recovery sits between Nav2 and the motors: Nav2's last
             # stage (collision_monitor) publishes to cmd_vel_monitored and
             # collision_recovery passes it on to cmd_vel, or blocks it.
+            rewrites['cmd_vel_out_topic'] = RECOVERY_CMD_IN
+        if not explore:
+            # Nothing marks the maze exits without explore_lite (its exit
+            # keepout mask), so don't plan through unknown space, where paths
+            # would leave the maze, and switch the filters off, as they would
+            # only warn that no mask came.
+            rewrites['planner_server.ros__parameters.GridBased.allow_unknown'] = 'false'
+            for costmap in ('global_costmap', 'local_costmap'):
+                rewrites[f'{costmap}.{costmap}.ros__parameters.exit_keepout.enabled'] = 'false'
+        if rewrites:
             nav_params = RewrittenYaml(
                 source_file=nav_params,
-                param_rewrites={'cmd_vel_out_topic': RECOVERY_CMD_IN},
+                param_rewrites=rewrites,
                 convert_types=True).perform(context)
         nav2_bringup = get_package_share_directory('nav2_bringup')
         actions.append(LogInfo(

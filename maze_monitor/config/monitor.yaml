@@ -37,9 +37,19 @@ record:
   large_message_max_hz: 0.5
 
 robot:
-  # Distance from the robot center to its outer edge, in metres.
-  # TurtleBot3 Burger: about 0.105.
-  radius: 0.105
+  # The robot's outline from above: a rectangle centred on the chassis centre
+  # (base_link), in metres, including the wheels. Clearances are measured from it.
+  # Mecanum MC200 chassis: 0.200 long (x, forward) by 0.150 wide (y, left).
+  length: 0.200
+  width: 0.150
+  # Where the lidar (the frame the scan is reported in, base_scan) sits relative to
+  # the chassis centre: [x forward, y left], metres. Its axes must be parallel to
+  # the chassis axes. Mecanum robot: 3 cm behind the centre.
+  lidar_offset: [-0.030, 0.0]
+  # Older configs may give only `radius` (the robot is then a circle of that radius
+  # centred on the lidar, unless lidar_offset is also given), e.g. for the
+  # TurtleBot3 Burger:
+  #   radius: 0.105
 
 thresholds:
   near_wall_clearance: 0.05      # m, clearance below which the robot is "close to a wall"

@@ -186,7 +186,7 @@ class SurroundingsView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scan = None
-        self.radius = 0.105
+        self.footprint = None  # analysis.geometry.Footprint
         self.near = 0.05
         self.contact = 0.015
         self.clear = {}
@@ -196,12 +196,13 @@ class SurroundingsView(QWidget):
         self.units = Units(True)
         self.setMinimumSize(170, 170)
         self.setToolTip('Lidar points around the robot, robot facing up.\n'
+                        'Gray: the robot outline; dot: the lidar. Dashed amber: the warning clearance.\n'
                         'Amber: closer than the warning clearance. Red: contact.\n'
                         'Red ticks at the robot edge: readings below the lidar minimum.\n'
                         'Scroll to change the range.')
 
-    def set_state(self, scan, radius, near, contact, clear, nearest, bearing, units):
-        self.scan, self.radius, self.near, self.contact = scan, radius, near, contact
+    def set_state(self, scan, footprint, near, contact, clear, nearest, bearing, units):
+        self.scan, self.footprint, self.near, self.contact = scan, footprint, near, contact
         self.clear, self.nearest, self.bearing, self.units = clear, nearest, bearing, units
         self.update()
 
@@ -232,48 +233,49 @@ class SurroundingsView(QWidget):
         p.setPen(style.GRAY)
         p.drawText(QPointF(c.x() + 3, c.y() - self.view_range * scale + fm.ascent()), f'{self.view_range:g} m')
 
-        p.setPen(pen(style.AMBER, 1, Qt.DashLine))
-        rr = (self.radius + self.near) * scale
-        p.drawEllipse(c, rr, rr)
-        p.setPen(pen(style.BLACK, 1.5))
-        p.setBrush(style.FAINT)
-        p.drawEllipse(c, self.radius * scale, self.radius * scale)
-        p.drawLine(c, to_screen(self.radius, 0))
-        p.setBrush(Qt.NoBrush)
+        fp = self.footprint
+        if fp is not None:
+            p.setPen(pen(style.AMBER, 1, Qt.DashLine))
+            p.drawPath(self._outline_path(fp, self.near, c, scale))
+            p.setPen(pen(style.BLACK, 1.5))
+            p.setBrush(style.FAINT)
+            p.drawPath(self._outline_path(fp, 0.0, c, scale))
+            p.drawLine(c, to_screen(fp.hx, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(style.GRAY)
+            p.drawEllipse(to_screen(fp.lidar_x, fp.lidar_y), 2.5, 2.5)
+            p.setBrush(Qt.NoBrush)
 
         scan = self.scan
-        if scan is not None:
+        if scan is not None and fp is not None:
             r = np.asarray(scan.ranges, dtype=np.float64)
             ang = scan.angle_min + np.arange(len(r)) * scan.angle_increment
             valid = np.isfinite(r) & (r >= scan.range_min) & (r <= scan.range_max)
             blind = np.isneginf(r) | (np.isfinite(r) & (r < scan.range_min))
-            groups = [(style.BLACK, 2.5, []), (style.AMBER, 3.5, []), (style.RED, 3.5, [])]
-            for ri, ai in zip(r[valid], ang[valid]):
-                if ri > self.view_range * 1.05:
-                    continue
-                c_ = ri - self.radius
-                band = 2 if c_ <= self.contact else 1 if c_ < self.near else 0
-                groups[band][2].append(to_screen(ri * math.cos(ai), ri * math.sin(ai)))
-            for col, width, pts in groups:
-                if pts:
+            xs, ys = fp.to_chassis(r[valid], ang[valid])
+            gap = fp.clearance(xs, ys)
+            shown = np.hypot(xs, ys) <= self.view_range * 1.05
+            band = np.where(gap <= self.contact, 2, np.where(gap < self.near, 1, 0))
+            for k, (col, width) in enumerate(((style.BLACK, 2.5), (style.AMBER, 3.5), (style.RED, 3.5))):
+                sel = shown & (band == k)
+                if sel.any():
                     p.setPen(pen(col, width))
-                    p.drawPoints(QPolygonF(pts))
+                    p.drawPoints(QPolygonF([to_screen(x, y) for x, y in zip(xs[sel], ys[sel])]))
+            # Blind beams: a short tick where the beam leaves the robot outline.
             p.setPen(pen(style.RED, 2))
-            for ai in ang[blind]:
-                a = to_screen(self.radius * math.cos(ai), self.radius * math.sin(ai))
-                b = to_screen((self.radius + 0.03) * math.cos(ai), (self.radius + 0.03) * math.sin(ai))
-                p.drawLine(a, b)
+            ab = ang[blind]
+            ex, ey = fp.to_chassis(fp.ray_exit(ab), ab)
+            for x, y, ai in zip(ex, ey, ab):
+                p.drawLine(to_screen(x, y), to_screen(x + 0.03 * math.cos(ai), y + 0.03 * math.sin(ai)))
         else:
             p.setPen(style.GRAY)
             p.drawText(self.rect(), Qt.AlignCenter, 'No lidar data')
 
-        if self.nearest is not None and self.bearing is not None:
-            d = self.nearest + self.radius
+        if fp is not None and self.nearest is not None and self.bearing is not None:
             col = clearance_color(self.nearest, self.near, self.contact)
-            a = to_screen(self.radius * math.cos(self.bearing), self.radius * math.sin(self.bearing))
-            b = to_screen(d * math.cos(self.bearing), d * math.sin(self.bearing))
+            wall = fp.point_at(self.bearing, self.nearest)
             p.setPen(pen(col, 1.5))
-            p.drawLine(a, b)
+            p.drawLine(to_screen(*fp.closest_point(*wall)), to_screen(*wall))
 
         # Sector clearances at the four edges.
         p.setFont(style.mono_font())
@@ -292,6 +294,21 @@ class SurroundingsView(QWidget):
             else:
                 pt = QPointF(w - tw - 2, c.y() + mfm.ascent() + 12)
             p.drawText(pt, text)
+
+
+    @staticmethod
+    def _outline_path(fp, grow, c, scale):
+        """The robot outline grown by `grow` metres, centred on screen point c (robot
+        facing up): a circle, or a rectangle with rounded corners of radius `grow`."""
+        path = QPainterPath()
+        if fp.is_circle:
+            rr = (fp.radius + grow) * scale
+            path.addEllipse(c, rr, rr)
+        else:
+            hx, hy = (fp.hx + grow) * scale, (fp.hy + grow) * scale  # screen up = x, left = y
+            path.addRoundedRect(QRectF(c.x() - hy, c.y() - hx, 2 * hy, 2 * hx),
+                                grow * scale, grow * scale)
+        return path
 
 
 # ======================================================================== map
@@ -315,7 +332,7 @@ class MapView(QWidget):
         self.frontiers = []
         self.events = []
         self.scan_pts = None
-        self.radius = 0.105
+        self.footprint = None  # analysis.geometry.Footprint
         self.center = None
         self.scale = 120.0  # pixels per metre
         self.follow = False
@@ -348,9 +365,9 @@ class MapView(QWidget):
         if not self.fitted:
             self.fit()
 
-    def set_overlays(self, pose, trail, plan, goal, frontiers, events, scan_pts, radius):
+    def set_overlays(self, pose, trail, plan, goal, frontiers, events, scan_pts, footprint):
         self.pose, self.trail, self.plan, self.goal = pose, trail, plan, goal
-        self.frontiers, self.events, self.scan_pts, self.radius = frontiers, events, scan_pts, radius
+        self.frontiers, self.events, self.scan_pts, self.footprint = frontiers, events, scan_pts, footprint
         if self.follow and pose is not None:
             self.center = QPointF(pose.x, pose.y)
         if self.center is None and pose is not None:
@@ -507,15 +524,20 @@ class MapView(QWidget):
                 p.setBrush(Qt.NoBrush)
                 p.setPen(pen(col, 2))
                 p.drawEllipse(s, 9, 9)
-        if self.pose is not None:
-            s = self.to_screen(self.pose.x, self.pose.y)
-            rr = max(self.radius * self.scale, 5)
+        if self.pose is not None and self.footprint is not None:
+            fp, pose = self.footprint, self.pose
+            s = self.to_screen(pose.x, pose.y)
             p.setPen(pen(style.BLACK, 2))
             p.setBrush(style.alpha(style.WHITE, 180))
-            p.drawEllipse(s, rr, rr)
-            tip = self.to_screen(self.pose.x + math.cos(self.pose.yaw) * max(self.radius, 5 / self.scale) * 1.6,
-                                 self.pose.y + math.sin(self.pose.yaw) * max(self.radius, 5 / self.scale) * 1.6)
-            p.drawLine(s, tip)
+            if fp.circumradius * self.scale < 5:  # zoomed out: a dot that stays visible
+                p.drawEllipse(s, 5, 5)
+            else:
+                cy, sy = math.cos(pose.yaw), math.sin(pose.yaw)
+                p.drawPolygon(QPolygonF([self.to_screen(pose.x + cy * x - sy * y, pose.y + sy * x + cy * y)
+                                         for x, y in fp.outline()]))
+            reach = max(fp.hx, 5 / self.scale) * 1.6
+            p.drawLine(s, self.to_screen(pose.x + math.cos(pose.yaw) * reach,
+                                         pose.y + math.sin(pose.yaw) * reach))
 
         # Scale bar and cursor coordinates.
         fm = QFontMetrics(self.font())

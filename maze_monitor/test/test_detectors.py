@@ -4,6 +4,7 @@ from helpers import Feeder, cmd, odom, scan
 
 
 def wall_ahead(dist):
+    # dist from the lidar, which is 0.13 m behind the front of the chassis
     return lambda b: dist if abs(b) < 25 else 2.0
 
 
@@ -13,7 +14,7 @@ def test_pushing_into_wall_is_a_likely_collision():
         t = i * 0.1
         f.feed(t, '/cmd_vel', cmd(v=0.2))
         f.feed(t + 0.01, '/odom', odom(v=0.0))
-        f.feed(t + 0.02, '/scan', scan(wall_ahead(0.12)))
+        f.feed(t + 0.02, '/scan', scan(wall_ahead(0.14)))
     f.finish(4.0)
     blocked = f.events(key='blocked')
     assert len(blocked) == 1
@@ -36,13 +37,26 @@ def test_following_the_command_raises_nothing():
 def test_close_to_wall_and_contact():
     f = Feeder()
     f.feed(0.0, '/odom', odom())
-    f.feed(0.1, '/scan', scan(lambda b: 0.14 if 80 < b < 100 else 2.0))  # 3.5 cm left
-    f.feed(0.3, '/scan', scan(lambda b: float('-inf') if 80 < b < 100 else 2.0))
+    f.feed(0.1, '/scan', scan(lambda b: 0.122 if 80 < b < 100 else 2.0))  # 4.7 cm left of the chassis
+    # Ahead, the lidar is 13 cm from the front, so readings below its 12 cm minimum
+    # mean the wall is touching.
+    f.feed(0.3, '/scan', scan(lambda b: float('-inf') if abs(b) < 10 else 2.0))
     f.finish(1.5)
     near = f.events(key='near_wall')
     assert near and near[0].severity == 'warning'
     contact = f.events(key='contact')
     assert contact and contact[0].severity == 'error'
+
+
+def test_blind_beams_at_the_side_are_close_but_not_contact():
+    # To the side, the lidar is only 7.5 cm from the edge: readings below its 12 cm
+    # minimum mean less than about 4.5 cm of clearance, not necessarily touching.
+    f = Feeder()
+    f.feed(0.0, '/odom', odom())
+    f.feed(0.1, '/scan', scan(lambda b: float('-inf') if 80 < b < 100 else 2.0))
+    f.finish(1.0)
+    assert f.events(key='near_wall')
+    assert not f.events(key='contact')
 
 
 def test_wall_vanishing_below_minimum_range_counts_as_contact():
@@ -149,7 +163,7 @@ def test_diagnosis_reports_problem():
         t = i * 0.1
         f.feed(t, '/cmd_vel', cmd(v=0.2))
         f.feed(t + 0.01, '/odom', odom(v=0.0))
-        f.feed(t + 0.02, '/scan', scan(wall_ahead(0.12)))
+        f.feed(t + 0.02, '/scan', scan(wall_ahead(0.14)))
     tl = f.finish(3.0)
     level, headline, lines, problems = diagnose(tl.snapshot(2.5), Units(True))
     assert level == 'error'

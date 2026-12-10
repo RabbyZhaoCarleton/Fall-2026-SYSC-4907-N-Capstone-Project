@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from .analysis.geometry import Footprint
+
 DEFAULTS = {
     'runs_dir': '~/maze_runs',
     'record': {
@@ -21,7 +23,10 @@ DEFAULTS = {
         'large_message_kb': 256,
         'large_message_max_hz': 0.5,
     },
-    'robot': {'radius': 0.105},
+    # Footprint centred on base_link; lidar_offset is the lidar's (x, y) in base_link.
+    # A config file that gives only robot.radius gets a round robot instead
+    # (see Footprint.from_config).
+    'robot': {'length': 0.200, 'width': 0.150, 'lidar_offset': [-0.030, 0.0]},
     'thresholds': {
         'near_wall_clearance': 0.05,
         'contact_clearance': 0.015,
@@ -70,7 +75,7 @@ class Config:
     max_rate_hz: dict
     large_message_bytes: int
     large_message_max_hz: float
-    robot_radius: float
+    footprint: Footprint
     thresholds: dict
     hidden_patterns: list
     raw: dict = field(repr=False, default_factory=dict)
@@ -78,9 +83,11 @@ class Config:
     @classmethod
     def load(cls, path=None, runs_dir=None):
         data = copy.deepcopy(DEFAULTS)
+        given = {}
         if path:
             with open(os.path.expanduser(path)) as f:
-                _merge(data, yaml.safe_load(f) or {})
+                given = yaml.safe_load(f) or {}
+            _merge(data, copy.deepcopy(given))
         runs_dir = runs_dir or os.environ.get('MAZE_RUNS_DIR')
         if runs_dir:
             data['runs_dir'] = runs_dir
@@ -90,7 +97,7 @@ class Config:
             max_rate_hz=dict(data['record']['max_rate_hz']),
             large_message_bytes=int(float(data['record']['large_message_kb']) * 1024),
             large_message_max_hz=float(data['record']['large_message_max_hz']),
-            robot_radius=float(data['robot']['radius']),
+            footprint=Footprint.from_config(data['robot'], given.get('robot')),
             thresholds=dict(data['thresholds']),
             hidden_patterns=_patterns(data['hidden_topics']),
             raw=data,

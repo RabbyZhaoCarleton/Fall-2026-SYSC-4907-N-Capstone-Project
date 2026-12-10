@@ -1,10 +1,9 @@
-# Gazebo <-> ROS topic bridge for the TurtleBot3 burger, used when the EKF is on
-# (maze.launch.py ekf:=true).
+# Gazebo <-> ROS topic bridge for the mecanum robot (maze_description/urdf).
 #
-# Same as turtlebot3_gazebo/params/turtlebot3_burger_bridge.yaml, except that the
-# DiffDrive plugin's "tf" topic is not bridged: its odom -> base_footprint
-# transform comes from wheel odometry only. The EKF (robot_localization) publishes
-# that transform instead, combining wheel speed with the IMU's turn rate.
+# The drive plugin's /tf (odom -> base_footprint from wheel odometry alone) is
+# not bridged here. With ekf:=true robot_localization publishes that transform,
+# combining the wheel speeds with the IMU's turn rate; with ekf:=false
+# maze.launch.py starts a second bridge for /tf.
 
 # gz topic published by the simulator core
 - ros_topic_name: "clock"
@@ -13,35 +12,36 @@
   gz_type_name: "gz.msgs.Clock"
   direction: GZ_TO_ROS
 
-# gz topic published by JointState plugin
+# gz topic published by the JointStatePublisher plugin (the four wheels)
 - ros_topic_name: "joint_states"
   gz_topic_name: "joint_states"
   ros_type_name: "sensor_msgs/msg/JointState"
   gz_type_name: "gz.msgs.Model"
   direction: GZ_TO_ROS
 
-# gz topic published by DiffDrive plugin (wheel odometry; an input to the EKF)
+# gz topic published by the MecanumDrive plugin (wheel odometry, including
+# sideways speed; an input to the EKF)
 - ros_topic_name: "odom"
   gz_topic_name: "odom"
   ros_type_name: "nav_msgs/msg/Odometry"
   gz_type_name: "gz.msgs.Odometry"
   direction: GZ_TO_ROS
 
-# gz topic subscribed to by DiffDrive plugin
+# gz topic subscribed to by the MecanumDrive plugin (linear.y strafes)
 - ros_topic_name: "cmd_vel"
   gz_topic_name: "cmd_vel"
   ros_type_name: "geometry_msgs/msg/TwistStamped"
   gz_type_name: "gz.msgs.Twist"
   direction: ROS_TO_GZ
 
-# gz topic published by IMU plugin
+# gz topic published by the IMU sensor (frame imu_link)
 - ros_topic_name: "imu"
   gz_topic_name: "imu"
   ros_type_name: "sensor_msgs/msg/Imu"
   gz_type_name: "gz.msgs.IMU"
   direction: GZ_TO_ROS
 
-# gz topic published by Sensors plugin
+# gz topic published by the lidar (frame base_scan)
 - ros_topic_name: "scan"
   gz_topic_name: "scan"
   ros_type_name: "sensor_msgs/msg/LaserScan"

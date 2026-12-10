@@ -1,0 +1,201 @@
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -173,12 +173,17 @@ private:
+   /**
+    * @brief Close each newly confirmed maze exit to the frontier search (maze
+    * patch 0010), so frontiers beyond it are not found. Only with
+-   * bar_confirmed_exits.
++   * bar_confirmed_exits. An exit whose barrier would also cut off mapped free
++   * space is left open until it no longer would (patch 0011).
+    * @return true if one was closed
+    */
+   bool barExits(const std::vector<frontier_exploration::Frontier>& frontiers);
+   bool bar_confirmed_exits_{false};
+   std::set<std::size_t> barred_exits_;  // memory_ entries already closed
++  // maze patch 0011: an exit is closed only once that cuts off no more mapped
++  // free space than this (m²), beyond the barrier itself.
++  double bar_max_cut_off_area_{0.01};
++  std::set<std::size_t> deferred_exits_;  // reported as not closed yet
+   /**
+    * @brief No frontier is left to pick: stop once that has held for
+    * finish_confirm_time, checking again at the end of it.
+diff --git a/explore/include/explore/frontier_search.h b/explore/include/explore/frontier_search.h
+--- a/explore/include/explore/frontier_search.h
++++ b/explore/include/explore/frontier_search.h
+@@ -68,6 +68,16 @@ public:
+     barrier_points_.insert(barrier_points_.end(), cells.begin(), cells.end());
+   }
+ 
++  /**
++   * @brief Mapped free area (m²) that adding @p cells to the barriers would cut
++   * off from the position of the first search (maze patch 0011). Across a real
++   * maze exit this is about 0: the lidar maps nothing outside. A frontier that
++   * also runs along an inner opening (a cell seen from a corner, its exit on
++   * one side and a doorway on another) would wall off the mapped space beyond
++   * that doorway. 0 before the first search.
++   */
++  double areaCutOffBy(const std::vector<geometry_msgs::msg::Point>& cells);
++
+ protected:
+   /**
+    * @brief Starting from an initial cell, build a frontier from valid adjacent
+@@ -111,6 +121,10 @@ protected:
+   /** @brief Barrier cells, each widened by one cell. Empty if there are none. */
+   std::vector<bool> barrierMask() const;
+ 
++  /** @brief Mark @p points in @p barrier, each widened by one cell. */
++  void markBarrier(std::vector<bool>& barrier,
++                   const std::vector<geometry_msgs::msg::Point>& points) const;
++
+   /**
+    * @brief Free cells reachable from the first search position without
+    * crossing @p barrier. Empty if that position is off the map.
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -83,6 +83,7 @@ Explore::Explore()
+   this->declare_parameter<float>("retry_near_distance", 1.0);
+   this->declare_parameter<float>("goal_clearance", 0.0);
+   this->declare_parameter<bool>("bar_confirmed_exits", false);
++  this->declare_parameter<float>("bar_max_cut_off_area", 0.01);
+   this->declare_parameter<float>("frontier_match_radius", 0.3);
+   this->declare_parameter<int>("max_frontier_attempts", 3);
+   this->declare_parameter<int>("nav2_retries", 2);
+@@ -133,6 +134,7 @@ Explore::Explore()
+   this->get_parameter("exit_reach_distance", exit_reach_distance_);
+   this->get_parameter("retry_near_distance", retry_near_distance_);
+   this->get_parameter("bar_confirmed_exits", bar_confirmed_exits_);
++  this->get_parameter("bar_max_cut_off_area", bar_max_cut_off_area_);
+   this->get_parameter("frontier_match_radius", match_radius);
+   this->get_parameter("max_frontier_attempts", max_frontier_attempts_);
+   this->get_parameter("nav2_retries", nav2_retries_);
+@@ -1070,6 +1072,24 @@ bool Explore::barExits(const std::vector<Frontier>& frontiers)
+         gap.push_back(p);
+       }
+     }
++    // maze patch 0011: a barrier across a real exit has only unmapped space
++    // beyond it. If it would cut off mapped free space, the exit's frontier
++    // also runs along an inner opening (seen from a corner, a cell's exit and
++    // its doorway are one frontier), and closing it would hide the frontiers
++    // past that doorway for good (run 2026-12-09_17-16-39: 16 of 36 cells
++    // never explored). Leave it open for now; the exit is still never a goal.
++    // As the robot maps the cell, the frontier shrinks to the exit itself.
++    double cut_off = search_.areaCutOffBy(gap);
++    if (cut_off > bar_max_cut_off_area_) {
++      if (deferred_exits_.insert(i).second) {
++        RCLCPP_INFO(logger_,
++                    "Maze exit at (%.2f, %.2f) not closed yet: closing it now "
++                    "would also cut off %.2f m² of mapped space (its frontier "
++                    "runs along an inner opening too). Trying again as the map grows",
++                    f.centroid.x, f.centroid.y, cut_off);
++      }
++      continue;
++    }
+     search_.addBarrier(gap);
+     barred_exits_.insert(i);
+     added = true;
+diff --git a/explore/src/frontier_search.cpp b/explore/src/frontier_search.cpp
+--- a/explore/src/frontier_search.cpp
++++ b/explore/src/frontier_search.cpp
+@@ -307,7 +307,45 @@ bool FrontierSearch::clearOfWalls(unsigned int idx, int radius) const
+ std::vector<bool> FrontierSearch::barrierMask() const
+ {
+   std::vector<bool> barrier(size_x_ * size_y_, false);
+-  for (const auto& p : barrier_points_) {
++  markBarrier(barrier, barrier_points_);
++  return barrier;
++}
++
++double FrontierSearch::areaCutOffBy(const std::vector<geometry_msgs::msg::Point>& cells)
++{
++  if (!has_start_) {
++    return 0.0;
++  }
++  std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(
++      *(costmap_->getMutex()));
++  map_ = costmap_->getCharMap();
++  size_x_ = costmap_->getSizeInCellsX();
++  size_y_ = costmap_->getSizeInCellsY();
++
++  std::vector<bool> barrier(size_x_ * size_y_, false);
++  markBarrier(barrier, barrier_points_);
++  std::vector<bool> before = insideMask(barrier);
++  markBarrier(barrier, cells);
++  std::vector<bool> after = insideMask(barrier);
++  if (before.empty() || after.empty()) {
++    return 0.0;
++  }
++  // The barrier's own cells are given up on purpose; count only what lies
++  // beyond it.
++  std::size_t lost = 0;
++  for (std::size_t i = 0; i < before.size(); ++i) {
++    if (before[i] && !after[i] && !barrier[i]) {
++      ++lost;
++    }
++  }
++  double res = costmap_->getResolution();
++  return static_cast<double>(lost) * res * res;
++}
++
++void FrontierSearch::markBarrier(std::vector<bool>& barrier,
++                                 const std::vector<geometry_msgs::msg::Point>& points) const
++{
++  for (const auto& p : points) {
+     unsigned int mx, my;
+     if (!costmap_->worldToMap(p.x, p.y, mx, my)) {
+       continue;
+@@ -324,7 +362,6 @@ std::vector<bool> FrontierSearch::barrierMask() const
+       }
+     }
+   }
+-  return barrier;
+ }
+ 
+ std::vector<bool> FrontierSearch::insideMask(const std::vector<bool>& barrier) const
+diff --git a/explore/test/test_explore.cpp b/explore/test/test_explore.cpp
+--- a/explore/test/test_explore.cpp
++++ b/explore/test/test_explore.cpp
+@@ -725,6 +725,42 @@ TEST(FrontierSearch, barrierHidesFrontiersBeyondIt)
+   EXPECT_TRUE(barred.searchFrom(point(0.975, 1.0)).empty());
+ }
+ 
++TEST(FrontierSearch, barrierAcrossAnInnerOpeningCutsOffMappedSpace)
++{
++  // maze patch 0011. The rooms of barrierHidesFrontiersBeyondIt: a barrier
++  // across the gap into room B walls off B, which is mapped; one along B's
++  // edge with the unknown (x = 20, like a real exit) walls off nothing.
++  auto map = searchMap(20);
++  for (unsigned int y = 0; y < 40; ++y) {
++    if (y < 18 || y > 21) {
++      map.setCost(10, y, LETHAL_OBSTACLE);
++    }
++  }
++  auto search = searchOn(map);
++  std::vector<geometry_msgs::msg::Point> doorway, edge;
++  for (unsigned int y = 18; y <= 21; ++y) {
++    double wx, wy;
++    map.mapToWorld(10, y, wx, wy);
++    doorway.push_back(point(wx, wy));
++  }
++  for (unsigned int y = 0; y < 40; ++y) {
++    double wx, wy;
++    map.mapToWorld(20, y, wx, wy);
++    edge.push_back(point(wx, wy));
++  }
++  EXPECT_EQ(search.areaCutOffBy(doorway), 0.0);  // no search yet: no start
++
++  search.searchFrom(point(0.25, 1.0));
++  // Room B is x 11-19, all 40 rows: 360 cells, less the 6 next to the doorway
++  // that the widened barrier covers. 0.0025 m² a cell.
++  EXPECT_NEAR(search.areaCutOffBy(doorway), 354 * 0.0025, 1e-9);
++  EXPECT_NEAR(search.areaCutOffBy(edge), 0.0, 1e-9);
++  // Only asks: the search still reaches room B's frontier.
++  auto frontiers = search.searchFrom(point(0.25, 1.0));
++  ASSERT_EQ(frontiers.size(), 1u);
++  EXPECT_GT(frontiers[0].centroid.x, 0.9);
++}
++
+ int main(int argc, char** argv)
+ {
+   testing::InitGoogleTest(&argc, argv);

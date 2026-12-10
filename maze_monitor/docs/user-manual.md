@@ -121,12 +121,14 @@ current problem. Under it, a few sentences describe the following:
 
 The map shows the SLAM map with these overlays:
 
-*   The robot as a circle with a line for its heading, and its trail in black.
+*   The robot as its outline (a rectangle, from `robot.length` and
+    `robot.width`) with a line for its heading, and its trail in black. When
+    zoomed far out, the robot is a dot.
 *   The planned path and the goal (X) in blue.
 *   Exploration frontiers in purple: the frontier cells and a dot at the
     centre. Postponed frontiers are gray and abandoned ones amber. A maze exit
-    has a green ring labelled **exit**; a probable exit that the lidar saw
-    no return through once has a dashed ring labelled **exit?**.
+    has a green ring labelled **exit**; a probable exit, one that has passed
+    only one of the two exit checks, has a dashed ring labelled **exit?**.
 *   Lidar points in gray. Clear **Lidar** to hide them.
 *   Event marks: amber and red dots where warnings and errors happened. A ring
     marks events that are active at the cursor. Click a dot to move the cursor
@@ -152,14 +154,28 @@ monitor.
 
 ### Surroundings
 
-A top-down lidar view around the robot, with the robot facing up. The dashed
-amber ring marks the warning clearance. Points turn amber when they are closer
-than the warning clearance and red at contact. Red ticks at the robot edge
-mark readings closer than the lidar can measure (12 cm from the center for the
-TurtleBot3 Burger lidar). The clearance in each direction appears at the
-edges. Scroll to change the range.
+A top-down lidar view around the robot, with the robot facing up and the
+chassis centre in the middle. The gray rectangle is the robot's outline and the
+dot is the lidar, which sits 3 cm behind the centre on the mecanum robot. The
+dashed amber outline marks the warning clearance. Points turn amber when they
+are closer than the warning clearance and red at contact. Red ticks at the robot
+edge mark readings closer than the lidar can measure (12 cm from the lidar).
+The clearance in each direction appears at the edges, and a line joins the
+robot edge to the nearest wall. Scroll to change the range.
 
-*Clearance* is the distance from the edge of the robot, not from its center.
+*Clearance* is the shortest distance from a lidar point to the robot's outline,
+not to its center or to the lidar. Because the robot is longer than it is wide
+and the lidar is off-centre, the same lidar range means a different clearance
+in front, at the sides and behind.
+
+The lidar cannot measure closer than 12 cm. Straight ahead that is still
+inside the robot, but straight to the side it means 4.5 cm of clearance, and
+straight behind 5 cm. A wall closer than that at the side gives red ticks
+there; the monitor then knows only that the clearance is below 4.5 cm, so it
+reports the robot as close to the wall, not as touching it. Beams at an angle
+still reach such a wall and give its real clearance. Red ticks count as
+contact only where the lidar is within the contact clearance of the robot edge
+at 12 cm, such as ahead.
 
 ### Motion
 
@@ -423,13 +439,12 @@ Each procedure starts in the run manager with the run that went wrong.
     number of frontiers left, and the abandoned frontiers.
 2.  If frontiers are left but the status is **exploration complete**, all
     remaining frontiers are maze exits or were abandoned. Click their events
-    to see where they are. The event details say how an exit was found: by
-    the lidar seeing no return through it from two positions, or by the
-    map not growing around it while the robot was close. An exit in the
-    middle of the maze found from close by means the map didn't fill in
-    within `exit_watch_time` (raise it in `explore_maze.yaml`); one found by
-    the lidar means the lidar looked through it and out of a real exit from
-    two places (raise `exit_confirm_views`).
+    to see where they are. An exit must pass both checks: the lidar seeing
+    no return through it from two positions, and the map not growing around
+    it while the robot was close. An exit in the middle of the maze means
+    both were fooled: the lidar looked through it and out of a real exit
+    from two places (raise `exit_confirm_views`), and the map didn't fill in
+    within `exit_watch_time` (raise it in `explore_maze.yaml`).
 3.  An **Exploration stalled** event means that the map didn't grow for 60
     seconds while exploring.
 
@@ -448,7 +463,7 @@ mean, and where to look next.
 | Event | Severity | Meaning | Look at |
 |-------|----------|---------|---------|
 | Likely collision: pushing into an obstacle | Error | The robot is told to drive, doesn't move, and a wall is right in front of it (or behind it when reversing). | The plan on the map, and the localization just before. |
-| Touching a wall | Error | The lidar shows less than 1.5 cm clearance, or readings closer than the lidar can measure. | Surroundings card; the plan on the map. |
+| Touching a wall | Error | The lidar shows less than 1.5 cm clearance, or readings closer than the lidar can measure in a direction where that means less than 1.5 cm (ahead, on the mecanum robot). | Surroundings card; the plan on the map. |
 | Close to a wall | Warning | Clearance below 5 cm. | Whether the plan runs along the wall. |
 | Wheels turn but the robot does not move | Warning | Odometry reports forward motion, but the wall ahead doesn't get closer. Odometry is wrong from here on. | Surroundings card; the robot is probably pressed against something. |
 | Not following the speed command | Warning | The robot moves at less than 30% of the commanded speed, with no wall right ahead. | Health card (slow simulation), Motion card. |
@@ -471,8 +486,8 @@ mean, and where to look next.
 | Route got longer | Info | The planner switched to a longer route to the same goal. | The map: which passage turned out to be blocked. |
 | Exploration postponed a frontier | Info | explore_lite couldn't reach a frontier for now (Nav2 failure or a timeout). It retries it once no other frontier is left. | The frontier position on the map; goal failures before it. |
 | Exploration gave up on a frontier | Warning | explore_lite failed to reach a frontier `max_frontier_attempts` times and won't try it again. | The frontier position on the map; goal failures before it. |
-| Exploration spotted a probable maze exit | Info | The lidar looked through most of a frontier and got no return, so nothing lies behind it within lidar range. A second look from another position confirms it, or the robot gets close and checks whether the map fills in. | Whether the position is an opening in the outer wall. |
-| Exploration found a maze exit | Info | A frontier opens to the outside: the lidar saw no return through it from two positions, or the robot got close and the map around it stopped growing. explore_lite won't drive to it again. | Whether the position is really an opening in the outer wall. |
+| Exploration spotted a probable maze exit | Info | The lidar looked through most of a frontier and got no return, so nothing lies behind it within lidar range. It is confirmed once a second look from another position agrees and the robot has got close and seen that the map does not fill in. | Whether the position is an opening in the outer wall. |
+| Exploration found a maze exit | Info | A frontier opens to the outside: the lidar saw no return through it from two positions (one when right next to it), and the robot got close and the map around it stopped growing. explore_lite won't drive to it again. | Whether the position is really an opening in the outer wall. |
 | Exploration stalled | Warning | The map didn't grow for 60 s while exploring. | Navigation card; whether the robot is stuck. |
 | Log messages in brackets, for example `[controller_server] …` | Warning or error | A node logged a warning or error. Repeats are merged and counted. | The node named in brackets. |
 
@@ -488,8 +503,11 @@ thresholds. To change them, do the following:
     ```
 
 2.  Edit the values in `~/my_monitor.yaml`. Each setting has a comment that
-    explains it. For a robot other than the TurtleBot3 Burger, set
-    `robot.radius` first; clearances depend on it.
+    explains it. For a robot other than the mecanum robot, set
+    `robot.length`, `robot.width` and `robot.lidar_offset` first; clearances
+    depend on them. An older settings file that gives only `robot.radius`
+    still works: the robot is then a circle of that radius centred on the
+    lidar.
 3.  Start the monitor with the file:
 
     ```bash
@@ -521,8 +539,12 @@ and only after it receives lidar data. Check that `/scan` and `/map` show
 **OK** in the Topics panel.
 
 **Many "Close to a wall" warnings although the robot looks fine.** The
-default `robot.radius` (0.105 m) fits the TurtleBot3 Burger. For a larger
-robot, increase it; see [Change thresholds](#change-thresholds).
+default footprint (`robot.length` 0.200 m, `robot.width` 0.150 m, lidar
+`robot.lidar_offset` [-0.030, 0.0] m) fits the mecanum robot. For another
+robot, change them; see [Change thresholds](#change-thresholds). If your
+settings file still has only `robot.radius` (0.105 m was the TurtleBot3
+Burger), the monitor treats the robot as round; replace it with the three
+values above.
 
 **The runs folder grows large.** Delete old runs in the run manager. Star the
 runs that you want to keep first, so that you don't delete them by mistake.

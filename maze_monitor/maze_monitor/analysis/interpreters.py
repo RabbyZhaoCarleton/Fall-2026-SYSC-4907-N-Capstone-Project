@@ -301,7 +301,8 @@ class ClearanceInterpreter(Interpreter):
 
     types = (SCAN, ODOM)
 
-    # Sector centers and half-widths in degrees, robot frame (0 = ahead, + = left).
+    # Sector centers and half-widths in degrees, bearings from the chassis centre
+    # (0 = ahead, + = left).
     SECTORS = {'front': (0, 45), 'left': (90, 45), 'back': (180, 45), 'right': (-90, 45)}
 
     def __init__(self):
@@ -334,15 +335,28 @@ class ClearanceInterpreter(Interpreter):
             vanished = (np.isposinf(r) | np.isnan(r)) & np.isfinite(prev) & (prev < rmin + 0.04)
         self.prev_ranges = r
         blind = too_close | vanished
-        radius = ctx.config.robot_radius
+        near_th, contact_th = ctx.th('near_wall_clearance'), ctx.th('contact_clearance')
+        # Scan points in the chassis frame; clearance is the distance from each point to
+        # the robot's outline (negative inside it). A blind beam only says that the wall
+        # is closer than range_min, so its clearance is at most that of the point at
+        # range_min. With the lidar off-centre in a rectangle, that bound depends on the
+        # direction (about 4.5 cm to the side of the mecanum robot, none in front); a
+        # bound within the contact clearance cannot be told from contact and counts as 0.
+        fp = ctx.config.footprint
+        min_x, min_y = fp.to_chassis(rmin, ang)
+        bound = fp.clearance(min_x, min_y)
+        bound = np.where(bound <= contact_th, 0.0, bound)
+        px, py = fp.to_chassis(np.where(valid, r, rmin), ang)
+        bear = np.arctan2(py, px)  # from the chassis centre
+        gap = np.where(valid, fp.clearance(px, py), np.where(blind, bound, np.inf))
+        # Single blind beams are noise; three or more are a wall.
+        use = valid | (blind if np.count_nonzero(blind) >= 3 else False)
 
         def sector_min(center_deg, half_deg):
-            d = np.abs((np.degrees(ang) - center_deg + 180) % 360 - 180)
+            d = np.abs((np.degrees(bear) - center_deg + 180) % 360 - 180)
             m = d <= half_deg
-            if np.count_nonzero(blind & m) >= 3:
-                return 0.0
-            sel = r[m & valid]
-            return float(sel.min()) - radius if sel.size else None
+            sel = gap[m & (valid | (blind if np.count_nonzero(blind & m) >= 3 else False))]
+            return float(sel.min()) if sel.size else None
 
         clear = {}
         for name, (c, h) in self.SECTORS.items():
@@ -350,13 +364,15 @@ class ClearanceInterpreter(Interpreter):
             ctx.state[f'clear.{name}'] = clear[name]
             if clear[name] is not None:
                 ctx.emit(t, f'clear.{name}', clear[name], f'Clearance {name}', 'm')
-        if valid.any():
-            i = int(np.argmin(np.where(valid, r, np.inf)))
-            nearest, bearing = float(r[i]) - radius, float(ang[i])
-        else:
-            nearest, bearing = None, None
-        if np.count_nonzero(blind) >= 3:
-            nearest, bearing = 0.0, float(np.mean(ang[blind]))
+        nearest, bearing, from_blind = None, None, False
+        if use.any():
+            i = int(np.argmin(np.where(use, gap, np.inf)))
+            nearest, bearing, from_blind = float(gap[i]), float(bear[i]), bool(blind[i])
+            if from_blind:
+                # Direction of the mean of the blind beams that are about as close
+                # (averaging the angles themselves breaks across +-180 degrees).
+                sel = blind & (gap <= nearest + 0.01)
+                bearing = float(math.atan2(np.mean(min_y[sel]), np.mean(min_x[sel])))
         ctx.state['clear.min'], ctx.state['clear.bearing'] = nearest, bearing
         ctx.emit(t, 'clear.min', nearest, 'Nearest wall clearance', 'm')
         ctx.emit(t, 'clear.bearing', bearing, 'Bearing of nearest wall', 'rad')
@@ -364,7 +380,6 @@ class ClearanceInterpreter(Interpreter):
         ctx.emit(t, 'scan.blind', float(np.count_nonzero(blind)),
                  'Readings closer than the lidar minimum', '')
 
-        near_th, contact_th = ctx.th('near_wall_clearance'), ctx.th('contact_clearance')
         if nearest is not None:
             where = f'{direction_name(bearing)} ({DEG(bearing):.0f}°)'
             if nearest <= contact_th:
@@ -372,8 +387,8 @@ class ClearanceInterpreter(Interpreter):
                               detail=
                               f'Clearance {max(nearest, 0) * 100:.1f} cm, {where}. '
                               + ('The lidar cannot measure this close; readings below its '
-                                 f'{rmin:.2f} m minimum count as contact.'
-                                 if np.count_nonzero(blind) >= 3 else ''))
+                                 f'{rmin:.2f} m minimum here count as contact.'
+                                 if from_blind else ''))
             else:
                 ctx.condition(t, 'contact', False, hold=1.5)
             near = nearest < near_th
@@ -637,12 +652,14 @@ FRONTIER_KINDS = {
     'candidate': ('explore.exit_candidates', 'Exit candidates', 'info',
                   'Exploration spotted a probable maze exit',
                   'The lidar looked through most of this frontier and got no return: nothing '
-                  'lies behind it within lidar range. A second look from another position '
-                  'confirms it, or the robot gets close and checks whether the map fills in.'),
+                  'lies behind it within lidar range. It is confirmed once a second look '
+                  'from another position agrees and the robot has got close and seen that '
+                  'the map does not fill in.'),
     'exit': ('explore.exits', 'Maze exits', 'info',
              'Exploration found a maze exit',
              'This frontier opens to the outside: the lidar saw no return through it from two '
-             'positions, or the robot got close and the map around it stopped growing. '
+             'positions (one when right next to it), and the robot got close and the map '
+             'around it stopped growing. '
              'explore_lite will not drive to it again.'),
 }
 # explore_lite_msgs/msg/Frontier state values

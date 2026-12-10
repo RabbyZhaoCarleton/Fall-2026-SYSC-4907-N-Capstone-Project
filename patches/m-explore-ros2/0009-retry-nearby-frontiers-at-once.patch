@@ -1,0 +1,61 @@
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+index 21f0188..c9e9dcc 100644
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -264,6 +264,12 @@ private:
+   double commit_timeout_;
+   double exit_settle_time_;
+   double exit_reach_distance_;
++  // A frontier still within this distance (around walls) after the robot
++  // reached its goal is retried at once instead of postponed. 0 turns it off.
++  double retry_near_distance_;
++  // Retry only if the frontier's centre has shifted at least this far from the
++  // goal just reached; otherwise Nav2 would stop in the same place again.
++  static constexpr double kRetryMinShift = 0.1;  // m
+   int max_frontier_attempts_;
+   int nav2_retries_;
+   double nav2_retry_delay_;
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+index 5611d64..e1548a3 100644
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -80,6 +80,7 @@ Explore::Explore()
+   this->declare_parameter<float>("commit_timeout", 60.0);
+   this->declare_parameter<float>("exit_settle_time", 4.0);
+   this->declare_parameter<float>("exit_reach_distance", 0.4);
++  this->declare_parameter<float>("retry_near_distance", 1.0);
+   this->declare_parameter<float>("frontier_match_radius", 0.3);
+   this->declare_parameter<int>("max_frontier_attempts", 3);
+   this->declare_parameter<int>("nav2_retries", 2);
+@@ -128,6 +129,7 @@ Explore::Explore()
+   this->get_parameter("commit_timeout", commit_timeout_);
+   this->get_parameter("exit_settle_time", exit_settle_time_);
+   this->get_parameter("exit_reach_distance", exit_reach_distance_);
++  this->get_parameter("retry_near_distance", retry_near_distance_);
+   this->get_parameter("frontier_match_radius", match_radius);
+   this->get_parameter("max_frontier_attempts", max_frontier_attempts_);
+   this->get_parameter("nav2_retries", nav2_retries_);
+@@ -461,6 +463,23 @@ bool Explore::continueCommitment(
+                   "reached it; treating it as a new frontier",
+                   committed_goal_.x, committed_goal_.y, current->centroid.x,
+                   current->centroid.y);
++    } else if (current && current->min_distance > exit_reach_distance_ &&
++               current->min_distance <= retry_near_distance_ &&
++               memory_.attempts(committed_entry_) < max_frontier_attempts_ &&
++               FrontierMemory::distance(current->centroid, committed_goal_) >
++                   kRetryMinShift) {
++      // The robot stopped short, but the frontier is still a short drive away
++      // and its centre has shifted since the goal was sent (the map grew as
++      // the robot arrived), so a new goal leads somewhere new. Go straight
++      // back to it as another attempt rather than postponing it, which would
++      // send the robot to the far end of the maze and back.
++      RCLCPP_INFO(logger_,
++                  "Frontier at (%.2f, %.2f) is still %.2f m away (around walls) "
++                  "after the robot reached its goal; retrying it at once",
++                  current->centroid.x, current->centroid.y,
++                  current->min_distance);
++      commitTo(*current, frontiers);
++      return true;
+     } else if (current && current->min_distance > exit_reach_distance_) {
+       // Nav2 can report success without reaching the frontier: when the goal
+       // itself cannot be planned to, its planner settles for a reachable point

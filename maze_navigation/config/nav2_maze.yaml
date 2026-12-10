@@ -53,7 +53,9 @@ bt_navigator:
     robot_base_frame: base_link
     transform_tolerance: 0.5
     filter_duration: 0.3
-    default_nav_to_pose_bt_xml: "$(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml" # behavior trees location.
+    # Nav2's replanning-and-recovery tree, plus backing off a wall when the
+    # planner reports START_OCCUPIED (see the file's header).
+    default_nav_to_pose_bt_xml: "$(find-pkg-share maze_navigation)/config/behavior_trees/navigate_maze.xml"
     default_nav_through_poses_bt_xml: "$(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml"
     always_reload_bt_xml: false
     goal_blackboard_id: goal
@@ -176,20 +178,36 @@ controller_server:
       # goal the frontier itself, possibly just behind a wall; the goal critics
       # then pull the robot to face it through the wall instead of following
       # the path. A short range keeps the local goal on the path ahead.
+      # Upstream DWB measured this in a straight line from the robot, so where
+      # the path doubled back round a wall end the local goal still landed in
+      # the next corridor. The robot stopped and swung back and forth 0.27 m
+      # before a U-turn (run 2026-12-09_16-38-33, 247-313 s).
+      # patches/navigation2 measures it along the path, from the pose nearest
+      # the robot.
       forward_prune_distance: 0.5
       short_circuit_trajectory_evaluation: true
       stateful: true
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
       # Keep this small (Nav2's default). A large obstacle weight outweighs path
       # following: a robot stopped near a wall drives off toward open space,
-      # even away from the path. Wall clearance comes from the costmaps instead.
-      BaseObstacle.scale: 0.02
+      # even away from the path. Wall clearance comes mainly from the costmaps.
+      # Raised a little from Nav2's 0.02: with cost_scaling_factor 10 the cost
+      # rises steeply only near walls, so this now pushes trajectories off wall
+      # ends without much pull in mid-corridor (2026-12-04: corners still cut).
+      # If the robot starts leaving the path for open space, go back towards 0.02.
+      BaseObstacle.scale: 0.05
       PathAlign.scale: 32.0
       PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 24.0
+      # The goal critics aim at the local goal, forward_prune_distance ahead on
+      # the path; at a corner that point is round the bend, so they pull the
+      # robot inside the path. With 24 / 24 (Nav2's defaults) it drove 15-20°
+      # inside the path's heading and ended 5 cm inside it, its corner on a wall
+      # end (run 2026-12-04_13-05-38, 198-201 s). Half that, so the path
+      # critics (32) dominate.
+      GoalAlign.scale: 12.0
       GoalAlign.forward_point_distance: 0.1
       PathDist.scale: 32.0
-      GoalDist.scale: 24.0
+      GoalDist.scale: 12.0
       RotateToGoal.scale: 32.0
       RotateToGoal.slowing_factor: 5.0
       RotateToGoal.lookahead_time: -1.0
@@ -206,7 +224,10 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      robot_radius: 0.11   # see global_costmap robot_radius
+      # The mecanum robot (maze_description): 0.200 m long (the plate) and
+      # 0.230 m wide (the wheels' outer faces), centred on base_link, plus 1 cm.
+      # DWB checks its trajectories with this outline.
+      footprint: "[[0.11, 0.125], [0.11, -0.125], [-0.11, -0.125], [-0.11, 0.125]]"
       plugins: ["obstacle_layer", "voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -214,8 +235,17 @@ local_costmap:
         # to the centre with a gentle falloff makes paths follow the middle of a
         # corridor and stay off wall ends; with 0.2 / 5.0 paths hugged corners and
         # DWB found no forward move there (rotate-in-place stalls, 2026-11-27).
-        inflation_radius: 0.25
-        cost_scaling_factor: 3.0
+        # 0.35 (was 0.25) reaches past the centre line, so both walls of a
+        # corridor add cost everywhere in it, and paths give wall ends and open
+        # areas a wider berth (2026-12-04: robot drove too close to walls).
+        inflation_radius: 0.35
+        # The falloff must be steep enough that moving away from a wall saves
+        # more cost than the longer arc adds: roughly above 1 / 0.24 m. With 3.0
+        # Smac's cheapest line round a wall end hugged it at 0.12-0.17 m centre
+        # clearance whatever cost_travel_multiplier was (run 2026-12-04_12-56-50,
+        # all five near-misses at wall ends); with 10.0 it is the corridor centre.
+        # The old 5.0 hugged corners only because inflation_radius was 0.2 then.
+        cost_scaling_factor: 10.0
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -258,11 +288,22 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_link
       transform_tolerance: 0.5
-      # A little larger than the burger (about 0.105 m), so planned paths keep a
-      # margin from walls. Much larger would leave only a thin drivable lane
-      # down the middle of the 0.5 m corridors, which small map changes keep
-      # cutting and reopening.
-      robot_radius: 0.15
+      # The hard minimum distance between a planned path and a wall: Smac
+      # treats every cell within this of an occupied cell as blocked. On the
+      # 5 cm grid only steps matter: 0.15 let paths pass 0.158 m from a wall
+      # cell's centre, 0.16-0.18 all give 0.200 m, 0.19-0.20 give 0.206 m,
+      # and from 0.21 the finished maze splits apart (0.48 m corridors).
+      # 0.18 (was 0.15) leaves a lane mostly 2 cells wide down each corridor.
+      # On the maps of runs 2026-12-06_14-26-35, 2026-12-09_16-38-33 and
+      # 2026-12-09_17-32-27 it cut off nothing in the finished maze and briefly
+      # cut a half-mapped corridor in 3-10 frames per run, the same as at 0.16.
+      # At 0.15, 14 of 144 paths in run 17-32-27 passed 0.11-0.18 m from a
+      # wall cell away from their ends.
+      # Smac only reports START_OCCUPIED when all 8 neighbours of the robot's
+      # cell are blocked; at 0.18, 5 of 166 plan starts in run 17-32-27 would
+      # have been (robot centre 0.11-0.14 m from a wall), handled by the
+      # back-off in behavior_trees/navigate_maze.xml.
+      robot_radius: 0.18
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "voxel_layer", "inflation_layer"]
@@ -310,8 +351,17 @@ global_costmap:
         # to the centre with a gentle falloff makes paths follow the middle of a
         # corridor and stay off wall ends; with 0.2 / 5.0 paths hugged corners and
         # DWB found no forward move there (rotate-in-place stalls, 2026-11-27).
-        inflation_radius: 0.25
-        cost_scaling_factor: 3.0
+        # 0.35 (was 0.25) reaches past the centre line, so both walls of a
+        # corridor add cost everywhere in it, and paths give wall ends and open
+        # areas a wider berth (2026-12-04: robot drove too close to walls).
+        inflation_radius: 0.35
+        # The falloff must be steep enough that moving away from a wall saves
+        # more cost than the longer arc adds: roughly above 1 / 0.24 m. With 3.0
+        # Smac's cheapest line round a wall end hugged it at 0.12-0.17 m centre
+        # clearance whatever cost_travel_multiplier was (run 2026-12-04_12-56-50,
+        # all five near-misses at wall ends); with 10.0 it is the corridor centre.
+        # The old 5.0 hugged corners only because inflation_radius was 0.2 then.
+        cost_scaling_factor: 10.0
       always_send_full_costmap: true
 
 map_server:
@@ -344,14 +394,22 @@ planner_server:
       # corridor (NavFn used the same value; with 0.5 it spammed "worldToMap
       # failed", 640 lines in run 2026-12-03_22-50-40).
       tolerance: 0.2
-      allow_unknown: true            # frontier goals lie in unexplored space
-      downsample_costmap: false      # keep the 5 cm cells: corridors are only 10 cells wide
+      # Plan only through known free space. explore_lite sends a known free
+      # cell next to each frontier (patch 0010), so goals no longer lie in
+      # unexplored space. With true, paths cut through unknown cells and round
+      # the outside of the maze (run 2026-12-06_13-25-22).
+      allow_unknown: false
+      # End the path facing along its last segment instead of the goal's yaw.
+      # explore_lite always sends yaw 0, and the shim (rotate_to_goal_heading)
+      # turned the robot in place to face map east at every goal, 70-90° off
+      # its approach (run 2026-12-04_12-48-43).
+      use_final_approach_orientation: true
+      downsample_costmap: false     # keep the 5 cm cells: corridors are only 10 cells wide
       downsampling_factor: 1
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0         # s
       terminal_checking_interval: 5000
-      use_final_approach_orientation: false
       smoother:
         max_iterations: 1000
         w_smooth: 0.3
@@ -412,9 +470,11 @@ collision_monitor:
     enable_stamped_cmd_vel: true
     use_realtime_priority: false
     polygons: ["PolygonStop", "PolygonSlow", "FootprintApproach"]
+    # Stop and slow-down zones: the robot's outline (0.200 x 0.230 m), so they
+    # trigger only at contact, as the 0.1 m circle/square did on the burger.
     PolygonStop:
-      type: "circle"
-      radius: 0.1
+      type: "polygon"
+      points: "[[0.1, 0.115], [0.1, -0.115], [-0.1, -0.115], [-0.1, 0.115]]"
       action_type: "stop"
       min_points: 4
       visualize: true
@@ -422,7 +482,7 @@ collision_monitor:
       enabled: true
     PolygonSlow:
       type: "polygon"
-      points: "[[0.1, 0.1], [0.1, -0.1], [-0.1, -0.1], [-0.1, 0.1]]"
+      points: "[[0.1, 0.115], [0.1, -0.115], [-0.1, -0.115], [-0.1, 0.115]]"
       action_type: "slowdown"
       min_points: 4
       slowdown_ratio: 0.3

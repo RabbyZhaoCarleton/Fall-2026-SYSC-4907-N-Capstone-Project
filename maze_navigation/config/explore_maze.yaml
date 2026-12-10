@@ -25,10 +25,40 @@
     # frontier is left; after this many tries it is abandoned for good.
     max_frontier_attempts: 3
     # A frontier that is still unexplored once the robot reaches it (or gives up
-    # within exit_reach_distance of it) is open to the outside: a maze exit. The
-    # robot never drives to it again. exit_settle_time lets the map catch up first.
+    # within exit_reach_distance of it) passes the nearby exit check. A maze exit
+    # must pass both that and the lidar check below (patch 0008); the robot never
+    # drives to it again. exit_settle_time lets the map catch up first.
     exit_reach_distance: 0.4     # m
     exit_settle_time: 4.0        # s
+    # Nav2 can reach its goal while the frontier, which shifts as the map grows,
+    # is still further on. One still within this distance (around walls) is
+    # retried at once, as another attempt, instead of postponed (patch 0009).
+    # Postponing it sent the robot across the maze, leaving a frontier 0.7 m away.
+    # 0 turns this off.
+    retry_near_distance: 1.0     # m
+
+    # Frontier goals (patch 0010). The robot is sent to a known free cell next
+    # to the frontier, not to its centroid: a bent frontier's centroid can lie in
+    # a wall or on its far side, and Nav2 no longer plans into unknown space
+    # (nav2_maze.yaml allow_unknown). The goal is kept this far from walls if
+    # such a cell lies within 0.5 m of the frontier, inside a 0.48 m wide
+    # corridor. It is checked on /map with whole cells: no wall cell within
+    # 4 cells, so goals lie at least 0.206 m from a wall cell's centre, clear
+    # of the global costmap's robot_radius (0.18 lets paths reach 0.200 m).
+    goal_clearance: 0.18         # m; 0 = the free cell right next to the frontier
+    # Once a maze exit is confirmed, the frontier search no longer crosses it,
+    # so frontiers beyond it are ignored and the robot stays in the maze.
+    # Outside, the lidar sees almost nothing and Hector lost track (95° off in
+    # run 2026-12-06_13-25-22), drawing walls that are not there.
+    bar_confirmed_exits: true
+    # An exit is closed only once that would not also wall off mapped space
+    # (patch 0011). Seen from a corner, a cell's exit and its inner doorway are
+    # one frontier; closing it then sealed the doorway and hid 16 of 36 cells
+    # (run 2026-12-09_17-16-39). The exit stays a non-goal meanwhile and is
+    # closed once the frontier has shrunk to the opening itself. A real exit
+    # cuts off nothing (the lidar maps nothing outside); that one cut off
+    # 0.045 m². This allows for a few stray cells.
+    bar_max_cut_off_area: 0.01   # m²
     # How close a frontier must be to a remembered one to count as the same.
     frontier_match_radius: 0.3   # m
 
@@ -37,7 +67,9 @@
     # maze exit stays unexplored and a frontier remains in the opening. When the
     # lidar looks through most of a frontier and gets no return, nothing lies
     # behind it within range: it opens to the outside. Such a frontier becomes
-    # an exit candidate, and an exit once seen that way from a second position.
+    # an exit candidate, and passes the lidar check once seen that way from a
+    # second position. It is a maze exit only once it has passed the nearby
+    # check too (exit watch or exit_reach_distance, patch 0008).
     # Seeing walls behind a candidate makes it open again. Candidates are still
     # chosen in the usual order: the lidar is often fooled by an inner opening
     # that lines up with an exit, and putting candidates off made the robot
@@ -65,8 +97,9 @@
     # map, the lidar should map the space behind an inner frontier within a map
     # update or two (slam_maze.yaml map_update_interval: 2 s). If the unknown
     # area around the frontier does not shrink for exit_watch_time, nothing
-    # there is coming into view: the frontier is a maze exit, and the robot
-    # moves on to another frontier. Nav2 sometimes can't bring the robot closer
+    # there is coming into view: the frontier passes the nearby check. With the
+    # lidar check passed too it is a maze exit and the robot moves on; otherwise
+    # the robot carries on to it so the lidar can look through it from close by. Nav2 sometimes can't bring the robot closer
     # than about 0.55 m to an exit, so keep this above that.
     exit_watch_distance: 0.6       # m, straight line
     exit_watch_time: 6.0           # s; keep it a few map updates long

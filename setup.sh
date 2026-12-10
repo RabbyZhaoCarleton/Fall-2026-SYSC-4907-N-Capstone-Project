@@ -115,20 +115,51 @@ info "rosdep database updated"
 step "Third-party source repositories (capstone.repos)"
 cd "$SRC_DIR"
 vcs import --input "$REPO_NAME/capstone.repos" .
+# Of navigation2 we only build dwb_core (patched below); the rest of Nav2 comes from apt.
+# Leaving only that package checked out keeps colcon and rosdep away from the others.
+git -C navigation2 sparse-checkout set nav2_dwb_controller/dwb_core
 
 # Apply our local changes to the third-party sources (patches/<repo>/*.patch).
-# A patch that is already applied is skipped, so running setup.sh again is safe.
-for patch in "$REPO_NAME"/patches/*/*.patch; do
-  [ -e "$patch" ] || continue
-  target="$(basename "$(dirname "$patch")")"
-  name="$(basename "$patch")"
-  if git -C "$target" apply --reverse --check "$SRC_DIR/$patch" 2>/dev/null; then
-    info "$target: $name already applied"
-  elif git -C "$target" apply "$SRC_DIR/$patch"; then
-    info "$target: applied $name"
-  else
-    die "$target: could not apply $name (local edits in $target, or the pinned version changed?)"
-  fi
+# Each repo's patches are a stack, applied in name order, and a later patch may
+# change lines an earlier one added. So a single patch can't be checked on its
+# own: once 0003 is on top of 0002, 0002 no longer reverses by itself. Instead,
+# build the tree the repo should have after each step of the stack (in a scratch
+# index, so the checkout isn't touched), compare it with what is checked out,
+# and apply only the patches after the step that matches. Running setup.sh again
+# is safe, including after a pull that adds new patches.
+patch_tmp="$(mktemp -d)"
+trap 'rm -rf -- "$patch_tmp"' EXIT
+for dir in "$REPO_NAME"/patches/*/; do
+  target="$(basename "$dir")"
+  patches=()
+  for p in "$dir"*.patch; do [ -e "$p" ] && patches+=("$SRC_DIR/$p"); done
+  n=${#patches[@]}
+  [ "$n" -gt 0 ] || continue
+  # The files checked out now. Start from the repo's own index so that a sparse
+  # checkout (navigation2) keeps the files it leaves out.
+  cp "$(git -C "$target" rev-parse --absolute-git-dir)/index" "$patch_tmp/current"
+  GIT_INDEX_FILE="$patch_tmp/current" git -C "$target" add -A
+  current="$(GIT_INDEX_FILE="$patch_tmp/current" git -C "$target" write-tree)"
+  # The pinned commit, then the tree after each patch in turn.
+  rm -f -- "$patch_tmp/stack"
+  GIT_INDEX_FILE="$patch_tmp/stack" git -C "$target" read-tree HEAD
+  applied=-1
+  [ "$current" = "$(git -C "$target" rev-parse 'HEAD^{tree}')" ] && applied=0
+  for ((i = 0; i < n; i++)); do
+    GIT_INDEX_FILE="$patch_tmp/stack" git -C "$target" apply --cached "${patches[i]}" \
+      || die "$target: $(basename "${patches[i]}") does not apply on top of the patches before it (has the pinned version in capstone.repos changed?)"
+    [ "$current" = "$(GIT_INDEX_FILE="$patch_tmp/stack" git -C "$target" write-tree)" ] && applied=$((i + 1))
+  done
+  [ "$applied" -ge 0 ] || die "$target has changes that are not from patches/$target (or are only part of a patch). Save anything you need from it, then reset it with: git -C $SRC_DIR/$target checkout -- . && git -C $SRC_DIR/$target clean -fd"
+  for ((i = 0; i < n; i++)); do
+    name="$(basename "${patches[i]}")"
+    if [ "$i" -lt "$applied" ]; then
+      info "$target: $name already applied"
+    else
+      git -C "$target" apply "${patches[i]}" || die "$target: could not apply $name"
+      info "$target: applied $name"
+    fi
+  done
 done
 
 # ---------------------------------------------------------------- dependencies
@@ -157,11 +188,13 @@ set +u
 source /opt/ros/jazzy/setup.bash
 set -u
 if [ "$MODE" = sim ]; then
-  # turtlebot3_gazebo is built from the pinned source in capstone.repos, which may also be installed from apt.
-  colcon build --symlink-install --allow-overriding turtlebot3_gazebo \
+  # turtlebot3_gazebo and dwb_core are built from the pinned sources in capstone.repos;
+  # both are also installed from apt.
+  colcon build --symlink-install --allow-overriding turtlebot3_gazebo dwb_core \
     --packages-up-to maze_sim maze_description maze_navigation maze_bringup
 else
-  colcon build --symlink-install --packages-up-to maze_description maze_navigation maze_bringup
+  colcon build --symlink-install --allow-overriding dwb_core \
+    --packages-up-to maze_description maze_navigation maze_bringup
 fi
 
 # ---------------------------------------------------------------- GPU (WSL only)

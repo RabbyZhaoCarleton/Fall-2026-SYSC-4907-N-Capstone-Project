@@ -41,14 +41,24 @@
     # to the frontier, not to its centroid: a bent frontier's centroid can lie in
     # a wall or on its far side, and Nav2 no longer plans into unknown space
     # (nav2_maze.yaml allow_unknown). The goal is kept this far from walls if
-    # such a cell lies within 0.5 m of the frontier: the global costmap's
-    # robot_radius (0.15) plus a little, inside a 0.48 m wide corridor.
+    # such a cell lies within 0.5 m of the frontier, inside a 0.48 m wide
+    # corridor. It is checked on /map with whole cells: no wall cell within
+    # 4 cells, so goals lie at least 0.206 m from a wall cell's centre, clear
+    # of the global costmap's robot_radius (0.18 lets paths reach 0.200 m).
     goal_clearance: 0.18         # m; 0 = the free cell right next to the frontier
     # Once a maze exit is confirmed, the frontier search no longer crosses it,
     # so frontiers beyond it are ignored and the robot stays in the maze.
     # Outside, the lidar sees almost nothing and Hector lost track (95° off in
     # run 2026-12-06_13-25-22), drawing walls that are not there.
     bar_confirmed_exits: true
+    # An exit is closed only once that would not also wall off mapped space
+    # (patch 0011). Seen from a corner, a cell's exit and its inner doorway are
+    # one frontier; closing it then sealed the doorway and hid 16 of 36 cells
+    # (run 2026-12-09_17-16-39). The exit stays a non-goal meanwhile and is
+    # closed once the frontier has shrunk to the opening itself. A real exit
+    # cuts off nothing (the lidar maps nothing outside); that one cut off
+    # 0.045 m². This allows for a few stray cells.
+    bar_max_cut_off_area: 0.01   # m²
     # How close a frontier must be to a remembered one to count as the same.
     frontier_match_radius: 0.3   # m
 

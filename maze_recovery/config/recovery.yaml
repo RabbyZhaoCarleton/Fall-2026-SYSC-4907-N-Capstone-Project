@@ -1,0 +1,147 @@
+# collision_recovery parameters (maze_recovery). Started by maze_sim's
+# maze.launch.py with recovery:=true (the default) whenever Nav2 runs.
+#
+# Watch the IMU check while tuning:
+#   ros2 topic echo /collision_recovery/imu_check
+# x = unexplained deceleration (m/s^2), y = the threshold it must exceed, z = speed (m/s).
+collision_recovery:
+  ros__parameters:
+    # ---------------------------------------------------------------- wiring
+    # Nav2's collision_monitor publishes to cmd_in_topic (maze.launch.py
+    # renames its output); this node passes the commands on to cmd_out_topic
+    # (the motors) and blocks them during a recovery.
+    cmd_in_topic: cmd_vel_monitored
+    cmd_out_topic: cmd_vel
+    imu_topic: imu
+    scan_topic: scan
+    map_frame: map
+    base_frame: base_footprint
+    # Nav2 actions whose goals are all cancelled on a collision.
+    cancel_actions: [navigate_to_pose, navigate_through_poses]
+    # Pause explore_lite on a collision and resume it afterwards (maze.launch.py
+    # sets this from explore:=...). Off: the robot waits for a new goal.
+    resume_exploration: true
+    explore_resume_topic: explore/resume
+
+    # The robot's outline from its centre (mecanum MC200: 0.200 x 0.230 m).
+    half_length: 0.10
+    half_width: 0.115
+
+    # ------------------------------------------------------- IMU detection
+    # The drive ramps every command at this rate (MecanumDrive in the
+    # simulation: 1 m/s^2). The detector runs the same ramp to know how fast
+    # the robot should be going and what acceleration it should feel.
+    drive_max_accel: 1.0
+    min_speed: 0.03                 # m/s; slower than this nothing is judged
+    imu_window: 0.03                # s; the IMU (200 Hz) is averaged over this
+    # A collision is unexplained deceleration along the direction of travel
+    # above: decel_threshold + decel_threshold_per_speed * speed
+    #        + decel_threshold_per_turn_rate * |turn rate|
+    # A bump stops the robot within a few hundredths of a second, so the
+    # deceleration it causes grows with the speed; the threshold grows with it
+    # so that driving vibration at speed doesn't trigger it. Turning adds slip.
+    decel_threshold: 1.5            # m/s^2
+    decel_threshold_per_speed: 4.0  # m/s^2 per m/s
+    decel_threshold_per_turn_rate: 1.0  # m/s^2 per rad/s
+
+    # Slow bumps barely register on the IMU. Also call it a collision when the
+    # command has asked for stall_travel metres of motion but fewer than
+    # stall_min_changed_beams lidar beams changed range by more than
+    # stall_beam_change. (Beams along a wall parallel to the motion never
+    # change; walls across it and wall ends do as soon as the robot moves.)
+    stall_detection: true
+    stall_travel: 0.08              # m
+    stall_beam_change: 0.04         # m (simulated lidar noise is 0.01 m per beam)
+    stall_min_changed_beams: 5
+
+    cooldown: 1.5                   # s after a recovery before detecting again
+
+    # ------------------------------------------------------------------ stuck
+    # Also recover (back up along the path history, then resume) when Nav2
+    # fails this many goals in a row. Nav2's own recoveries are switched off
+    # (maze_navigation/config/behavior_trees), so this is what frees a robot
+    # that is stuck, e.g. inside a wall's inflated zone where every plan fails
+    # with START_OCCUPIED (run 2026-12-09_23-10-07). Nav2 commands nothing
+    # then, so the IMU and stall checks have no motion to judge. A goal that a
+    # newer one replaced (aborted with error code 0) or that was cancelled
+    # doesn't count; a goal that succeeds resets the count. Errors about the
+    # goal rather than the robot don't count either (stuck_ignored_error_codes:
+    # 204 GOAL_OUTSIDE_MAP, 206 GOAL_OCCUPIED, 208 NO_VALID_PATH, i.e. that
+    # frontier can't be reached from here; explore_lite gives up on it). No
+    # virtual wall is added: nothing unseen was hit. 0 turns this off.
+    stuck_failures: 2
+    stuck_goal_action: navigate_to_pose
+    stuck_ignored_error_codes: [204, 206, 208]
+    # If stuck recoveries keep starting within stuck_repeat_radius of each
+    # other, they aren't freeing the robot: after stuck_max_repeats it stops
+    # trying there (and logs an error) until the robot has moved away.
+    stuck_max_repeats: 3
+    stuck_repeat_radius: 0.15       # m
+
+    # ------------------------------------------------------------- backing up
+    stop_time: 0.5                  # s standing still before backing up
+    backup_speed: 0.08              # m/s
+    backup_lookahead: 0.10          # m along the path history
+    # Stop once at least min_backup_distance back and equally far from two
+    # opposite walls (both nearer than centre_wall_range, distances within
+    # centre_tolerance). At a junction one side is open, so with snap_to_grid
+    # it also stops at a cell centre (within cell_centre_tolerance on each
+    # axis): the point equally far from the cell's wall lines. Otherwise it
+    # stops anyway at max_backup_distance, at the end of the path history,
+    # after backup_timeout, or when a wall behind is min_wall_distance from the
+    # robot's centre.
+    min_backup_distance: 0.15       # m
+    max_backup_distance: 0.75       # m
+    centre_wall_range: 0.40         # m
+    centre_tolerance: 0.03          # m
+    cell_centre_tolerance: 0.05     # m
+    # Nav2 can't plan from within the global costmap's robot_radius (0.18 m) of
+    # a wall (START_OCCUPIED). Backing up or centring never takes the robot's
+    # centre nearer than this to a wall in the direction it's moving. (With
+    # 0.04 m from the robot's edge, run 2026-12-09_23-39-27 backed into the
+    # start cell's end wall and was stuck there for good.)
+    min_wall_distance: 0.20         # m from the robot's centre
+    backup_timeout: 20.0            # s
+
+    # ------------------------------------------------------------- centring
+    # After backing up, move to the centre of the maze cell the robot is in
+    # (needs snap_to_grid's grid): 0.25 m from every wall line, so outside every
+    # wall's inflated zone, and Nav2 can plan from there. holonomic: drive
+    # straight there, sideways too (mecanum); false: turn towards it and drive.
+    centre_after_backup: true
+    holonomic: true
+    centring_speed: 0.06            # m/s
+    centring_tolerance: 0.03        # m
+    centring_timeout: 10.0          # s
+
+    # ------------------------------------------------------------- resuming
+    # Clear Nav2's costmaps before resuming, so marks left from before the
+    # recovery (e.g. the robot's own position when pressed against a wall)
+    # don't block the next plan. The virtual walls are re-marked straight away.
+    clear_costmaps_on_resume: true
+    clear_costmap_services:
+      - global_costmap/clear_entirely_global_costmap
+      - local_costmap/clear_entirely_local_costmap
+    resume_delay: 0.5               # s standing still before resuming
+
+    # ---------------------------------------------------------- virtual walls
+    # A wall one cell long across the direction of travel where the robot hit,
+    # published on ~/virtual_walls for the costmaps' recovery_layer. With
+    # snap_to_grid it is placed along the cell edge it hit, spanning the lane
+    # the robot was in, so Nav2 routes through other cells. The grid is the
+    # maze's: grid_origin is any cell corner in the map frame (maze.launch.py
+    # works it out from the spawn position; the map frame starts at the spawn).
+    virtual_wall_length: 0.5        # m
+    virtual_wall_spacing: 0.025     # m between the published points
+    virtual_wall_height: 0.05       # m (any height the costmap layer accepts)
+    snap_to_grid: true
+    grid_cell_size: 0.5
+    grid_origin_x: 0.25
+    grid_origin_y: 0.25
+    # If the lidar sees what the robot touched (it scraped a wall it knows
+    # about), back up but don't add a virtual wall: Nav2 already avoids it.
+    skip_wall_if_lidar_sees_obstacle: true
+
+    history_spacing: 0.02           # m between path history points
+    # Every collision is appended here (CSV). Empty: don't write a file.
+    collision_log: ~/maze_runs/collisions.csv

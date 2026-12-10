@@ -18,7 +18,7 @@ diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore
  #include "rclcpp_action/rclcpp_action.hpp"
  
  using namespace std::placeholders;
-@@ -120,6 +123,16 @@ private:
+@@ -120,6 +123,22 @@ private:
    void publishFrontiers(const std::vector<frontier_exploration::Frontier>& frontiers,
                          const std::vector<float>& no_return_ratios);
    void publishExits(const std::vector<frontier_exploration::Frontier>& frontiers);
@@ -29,13 +29,19 @@ diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore
 +   * an exit and ran round the outside. Only with exit_keepout.
 +   */
 +  void publishExitKeepout(const std::vector<frontier_exploration::Frontier>& frontiers);
-+  /** @brief The frontier cells that make up an exit's opening (near its centre). */
++  /**
++   * @brief The cells of @p frontier that make up the opening of the exit
++   * recorded at @p exit: those near that point. Not near the frontier's own
++   * centre: a frontier that grew from the exit along an unmapped corridor
++   * still carries the exit's state, and its centre can be far from the exit.
++   */
 +  static std::vector<geometry_msgs::msg::Point>
-+  exitGap(const frontier_exploration::Frontier& frontier);
++  exitGap(const frontier_exploration::Frontier& frontier,
++          const geometry_msgs::msg::Point& exit);
    /** @brief The committed frontier among @p frontiers, or nullptr. */
    const frontier_exploration::Frontier* findCommitted(
        const std::vector<frontier_exploration::Frontier>& frontiers) const;
-@@ -184,6 +197,16 @@ private:
+@@ -184,6 +203,16 @@ private:
    // free space than this (m²), beyond the barrier itself.
    double bar_max_cut_off_area_{0.01};
    std::set<std::size_t> deferred_exits_;  // reported as not closed yet
@@ -97,21 +103,22 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
  
    if (exit_detection_) {
      scan_subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
-@@ -929,6 +950,126 @@ void Explore::publishFrontiers(const std::vector<Frontier>& frontiers,
+@@ -929,6 +950,136 @@ void Explore::publishFrontiers(const std::vector<Frontier>& frontiers,
    }
    frontier_states_pub_->publish(msg);
    publishExits(frontiers);
 +  publishExitKeepout(frontiers);
 +}
 +
-+std::vector<geometry_msgs::msg::Point> Explore::exitGap(const Frontier& frontier)
++std::vector<geometry_msgs::msg::Point> Explore::exitGap(
++    const Frontier& frontier, const geometry_msgs::msg::Point& exit)
 +{
-+  // Frontier cells further than this from the exit frontier's centre are not
-+  // part of the opening (a corridor is 0.5 m wide).
++  // Frontier cells further than this from the exit are not part of its
++  // opening (a corridor is 0.5 m wide).
 +  constexpr double kExitGapRadius = 0.35;  // m
 +  std::vector<geometry_msgs::msg::Point> gap;
 +  for (const auto& p : frontier.points) {
-+    if (FrontierMemory::distance(p, frontier.centroid) <= kExitGapRadius) {
++    if (FrontierMemory::distance(p, exit) <= kExitGapRadius) {
 +      gap.push_back(p);
 +    }
 +  }
@@ -134,11 +141,19 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
 +      continue;
 +    }
 +    std::size_t c = memory_.claimant(entries[i].point, frontiers);
-+    if (c >= frontiers.size()) {
-+      continue;  // not in this search (a closed exit): keep its last opening
++    std::vector<geometry_msgs::msg::Point> gap;
++    if (c < frontiers.size()) {
++      gap = exitGap(frontiers[c], entries[i].point);
 +    }
-+    const Frontier& f = frontiers[c];
-+    std::vector<geometry_msgs::msg::Point> gap = exitGap(f);
++    if (gap.empty()) {
++      // No frontier at the exit any more. A confirmed exit closed to the
++      // frontier search is no longer found, so keep its last opening; any
++      // other exit's opening has been mapped or has moved: drop it.
++      if (barred_exits_.count(i) == 0) {
++        keepout_gaps_.erase(i);
++      }
++      continue;
++    }
 +    // As with closing exits to the frontier search (patch 0011): if keeping
 +    // the opening out would also wall off mapped free space, its frontier runs
 +    // along an inner doorway too, and Nav2 could no longer get through that
@@ -151,7 +166,7 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
 +                    "Probable maze exit at (%.2f, %.2f) not kept out of Nav2's "
 +                    "costmaps yet: that would also cut off %.2f m² of mapped "
 +                    "space. Trying again as the map grows",
-+                    f.centroid.x, f.centroid.y, cut_off);
++                    entries[i].point.x, entries[i].point.y, cut_off);
 +      }
 +      continue;
 +    }
@@ -161,16 +176,18 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
 +                  "%s at (%.2f, %.2f) kept out of Nav2's costmaps (%zu cells): "
 +                  "no path may cross it",
 +                  entries[i].state == State::EXIT ? "Maze exit" : "Probable maze exit",
-+                  f.centroid.x, f.centroid.y, gap.size());
++                  entries[i].point.x, entries[i].point.y, gap.size());
 +    }
 +    keepout_gaps_[i] = gap;
 +  }
 +
 +  // The mask: on the map's grid, 100 (keep out) on each opening cell and on
-+  // the unknown cells around it, so the barrier is at least two cells thick
-+  // and a diagonal step can't slip between two of its cells. Known cells next
-+  // to it stay as they are, so the robot can still drive up to the opening.
-+  // Everything else is -1, which the KeepoutFilter leaves alone.
++  // the cells around it, so the barrier is at least two cells thick and a
++  // diagonal step can't slip between two of its cells. Only unknown cells: an
++  // opening is unmapped by definition, so a cell the map has since filled in
++  // (a corridor that was mistaken for part of an exit) is never kept out, and
++  // the robot can still drive up to an opening across the mapped cells beside
++  // it. Everything else is -1, which the KeepoutFilter leaves alone.
 +  nav2_costmap_2d::Costmap2D* costmap = costmap_client_.getCostmap();
 +  nav_msgs::msg::OccupancyGrid mask;
 +  {
@@ -192,7 +209,6 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
 +        if (!costmap->worldToMap(p.x, p.y, mx, my)) {
 +          continue;
 +        }
-+        mask.data[costmap->getIndex(mx, my)] = 100;
 +        for (int dy = -1; dy <= 1; ++dy) {
 +          for (int dx = -1; dx <= 1; ++dx) {
 +            int x = static_cast<int>(mx) + dx;
@@ -224,7 +240,7 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
  }
  
  void Explore::publishExits(const std::vector<Frontier>& frontiers)
-@@ -1052,9 +1193,6 @@ bool Explore::barExits(const std::vector<Frontier>& frontiers)
+@@ -1052,9 +1203,6 @@ bool Explore::barExits(const std::vector<Frontier>& frontiers)
    if (!bar_confirmed_exits_) {
      return false;
    }
@@ -234,7 +250,7 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
    bool added = false;
    const auto& entries = memory_.entries();
    for (std::size_t i = 0; i < entries.size(); ++i) {
-@@ -1066,12 +1204,7 @@ bool Explore::barExits(const std::vector<Frontier>& frontiers)
+@@ -1066,11 +1214,9 @@ bool Explore::barExits(const std::vector<Frontier>& frontiers)
        continue;  // not in this search; tried again at the next one
      }
      const Frontier& f = frontiers[c];
@@ -243,8 +259,9 @@ diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
 -      if (FrontierMemory::distance(p, f.centroid) <= kExitGapRadius) {
 -        gap.push_back(p);
 -      }
--    }
-+    std::vector<geometry_msgs::msg::Point> gap = exitGap(f);
++    std::vector<geometry_msgs::msg::Point> gap = exitGap(f, entries[i].point);
++    if (gap.empty()) {
++      continue;  // its frontier no longer reaches the exit
+     }
      // maze patch 0011: a barrier across a real exit has only unmapped space
      // beyond it. If it would cut off mapped free space, the exit's frontier
-     // also runs along an inner opening (seen from a corner, a cell's exit and

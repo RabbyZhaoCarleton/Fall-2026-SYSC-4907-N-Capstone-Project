@@ -5,7 +5,7 @@ An autonomous robot that maps an unknown grid maze with a 2D lidar (SLAM), plans
 | Package | Purpose |
 |---|---|
 | `maze_description` | Robot model (URDF/xacro) |
-| `maze_navigation` | slam_toolbox, Nav2 and explore_lite configuration |
+| `maze_navigation` | SLAM (slam_toolbox or Hector), Nav2 and explore_lite configuration |
 | `maze_bringup` | Hardware drivers and launch files for the real robot |
 | `maze_sim` | Gazebo worlds, maze generator, simulation launch files |
 
@@ -72,13 +72,27 @@ ros2 launch maze_sim maze.launch.py [argument:=value ...]
 |---|---|---|
 | `explore` | `false` | Start Nav2 and explore_lite to map the maze autonomously |
 | `nav` | `false` | Start Nav2 only; send goals with **2D Goal Pose** in RViz |
+| `shutdown_when_done` | `false` | Stop everything (Gazebo, SLAM, Nav2, the recording) once exploring ends. Off: the rest keeps running so you can look at the map |
 | `gui` | `true` | Open the Gazebo window (the simulation runs either way) |
 | `rviz` | `true` | Open RViz |
-| `slam` | `true` | Start slam_toolbox |
-| `world` | `maze_sim/worlds/maze.sdf` | World file to load |
+| `monitor` | `true` | Open the maze monitor (live view, run recording and replay) |
+| `monitor_record` | `true` | Save the run to `~/maze_runs` (only with `monitor:=true`) |
+| `slam` | `true` | Start SLAM, using the backend chosen by `slam_backend` |
+| `slam_backend` | `slam_toolbox` | `slam_toolbox` or `hector` (see below) |
+| `ekf` | `true` | Fuse wheel odometry with the IMU gyro in an EKF; `false` uses wheel odometry alone |
+| `world` | `maze_sim/worlds/maze.sdf` | World file to load (see below) |
 | `x_pose`, `y_pose` | `0.25`, `-0.25` | Robot start position (m) |
 
-`--show-args` lists every argument, including the parameter-file overrides.
+`--show-args` lists every argument, including the parameter-file overrides: `slam_params` (slam_toolbox), `hector_params` (Hector), `nav_params`, `explore_params` and `ekf_params`. Each defaults to the matching file in `maze_navigation/config/`.
+
+**SLAM backends.** `slam_toolbox` (the default) uses odometry as the starting guess for scan matching and closes loops. `hector` (`hector_mapping`, configured in `maze_navigation/config/hector_maze.yaml`) matches each scan against the map built so far, with no odometry and no loop closure. That makes it a useful check that mapping doesn't depend on the wheels, but it can lose track on fast turns. Both publish `/map` and `map -> odom`, so Nav2 and explore_lite work the same with either.
+
+**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits) and `maze_big.sdf` (3 m square, 3 exits). For example, to explore the big maze with Hector and no RViz:
+
+```bash
+ros2 launch maze_sim maze.launch.py world:=$(ros2 pkg prefix maze_sim)/share/maze_sim/worlds/maze_big.sdf \
+  slam_backend:=hector explore:=true rviz:=false
+```
 
 Useful commands while it runs (from a second terminal):
 

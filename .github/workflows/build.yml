@@ -57,3 +57,8 @@ jobs:
         run: |
           source install/setup.bash
           python3 -m pytest -q src/capstone/maze_monitor/test
+
+      - name: Test collision recovery
+        run: |
+          source install/setup.bash
+          python3 -m pytest -q src/capstone/maze_recovery/test

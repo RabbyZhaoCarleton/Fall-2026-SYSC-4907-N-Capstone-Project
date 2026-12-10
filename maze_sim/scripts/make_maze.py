@@ -89,7 +89,28 @@ def build(maze):
     return HEADER + body + FOOTER
 
 if __name__ == "__main__":
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worlds", "maze.sdf")
+    import argparse
+
+    worlds = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worlds")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "layout", nargs="?",
+        help="text file with an ASCII maze (default: the MAZE in this script)")
+    parser.add_argument(
+        "-o", "--out",
+        help="SDF file to write (default: worlds/<layout name>.sdf, or "
+             "worlds/maze.sdf without a layout)")
+    args = parser.parse_args()
+
+    if args.layout:
+        with open(args.layout) as f:
+            # Lines starting with "#" are comments.
+            maze = "\n".join(l for l in f.read().splitlines()
+                             if not l.lstrip().startswith("#"))
+        name = os.path.splitext(os.path.basename(args.layout))[0]
+    else:
+        maze, name = MAZE, "maze"
+    out = args.out or os.path.join(worlds, f"{name}.sdf")
     with open(out, "w") as f:
-        f.write(build(MAZE))
+        f.write(build(maze))
     print(f"Wrote {os.path.normpath(out)}")

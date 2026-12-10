@@ -53,10 +53,11 @@ bt_navigator:
     robot_base_frame: base_link
     transform_tolerance: 0.5
     filter_duration: 0.3
-    # Nav2's replanning-and-recovery tree, plus backing off a wall when the
-    # planner reports START_OCCUPIED (see the file's header).
+    # Nav2's replanning trees with all of Nav2's recovery behaviours taken out
+    # (no costmap clearing, Spin, Wait or BackUp): a failure fails the goal at
+    # once, and maze_recovery's collision_recovery recovers (see the files' headers).
     default_nav_to_pose_bt_xml: "$(find-pkg-share maze_navigation)/config/behavior_trees/navigate_maze.xml"
-    default_nav_through_poses_bt_xml: "$(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml"
+    default_nav_through_poses_bt_xml: "$(find-pkg-share maze_navigation)/config/behavior_trees/navigate_through_poses_maze.xml"
     always_reload_bt_xml: false
     goal_blackboard_id: goal
     goals_blackboard_id: goals
@@ -132,8 +133,10 @@ controller_server:
       primary_controller: "dwb_core::DWBLocalPlanner"
       angular_dist_threshold: 0.785       # rad; turn in place above this (45 deg)
       angular_disengage_threshold: 0.3925 # rad; hand over to DWB below this
-      forward_sampling_distance: 0.3      # m along the path to aim at
-      rotate_to_heading_angular_vel: 1.0  # rad/s; same as max_vel_theta
+      # m along the path to aim at. 0.3 started the turn early at every corner,
+      # aiming at a point already round the bend, and cut inside the path.
+      forward_sampling_distance: 0.2
+      rotate_to_heading_angular_vel: 1.5  # rad/s; same as max_vel_theta
       max_angular_accel: 1.0              # rad/s^2; same slip limit as below
       simulate_ahead_time: 1.0
       # Once the robot is within xy_goal_tolerance, the shim turns it to the
@@ -146,9 +149,12 @@ controller_server:
       debug_trajectory_details: true
       min_vel_x: 0.0
       min_vel_y: 0.0
-      max_vel_x: 0.15
+      # 1.5x the earlier 0.15 m/s and 1.0 rad/s. DWB keeps trajectories within
+      # the pruned path, so it drives at most about forward_prune_distance /
+      # sim_time (0.4 / 1.5 = 0.27 m/s): keep that above max_vel_x.
+      max_vel_x: 0.225
       max_vel_y: 0.0
-      max_vel_theta: 1.0
+      max_vel_theta: 1.5
       min_speed_xy: 0.0
       max_speed_xy: 0.3
       min_speed_theta: 0.0
@@ -184,7 +190,10 @@ controller_server:
       # before a U-turn (run 2026-12-09_16-38-33, 247-313 s).
       # patches/navigation2 measures it along the path, from the pose nearest
       # the robot.
-      forward_prune_distance: 0.5
+      # Also where the goal critics aim (the local goal is the end of the pruned
+      # path). At 0.5 that point was round the next corner and the robot took a
+      # shorter line than the path; 0.3 keeps it on the corner it is turning.
+      forward_prune_distance: 0.4
       short_circuit_trajectory_evaluation: true
       stateful: true
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
@@ -202,12 +211,14 @@ controller_server:
       # the path; at a corner that point is round the bend, so they pull the
       # robot inside the path. With 24 / 24 (Nav2's defaults) it drove 15-20°
       # inside the path's heading and ended 5 cm inside it, its corner on a wall
-      # end (run 2026-12-04_13-05-38, 198-201 s). Half that, so the path
-      # critics (32) dominate.
-      GoalAlign.scale: 12.0
+      # end (run 2026-12-04_13-05-38, 198-201 s). 12 / 12 still cut corners
+      # (run 2026-12-09_23-48-40: plans 0.20 m from wall ends, the robot 0.16).
+      # 6 / 6 leaves them only enough pull to keep the robot moving forward;
+      # the path critics (32) hold it to the path.
+      GoalAlign.scale: 9.0
       GoalAlign.forward_point_distance: 0.1
       PathDist.scale: 32.0
-      GoalDist.scale: 12.0
+      GoalDist.scale: 9.0
       RotateToGoal.scale: 32.0
       RotateToGoal.slowing_factor: 5.0
       RotateToGoal.lookahead_time: -1.0
@@ -228,7 +239,38 @@ local_costmap:
       # 0.230 m wide (the wheels' outer faces), centred on base_link, plus 1 cm.
       # DWB checks its trajectories with this outline.
       footprint: "[[0.11, 0.125], [0.11, -0.125], [-0.11, -0.125], [-0.11, 0.125]]"
-      plugins: ["obstacle_layer", "voxel_layer", "inflation_layer"]
+      plugins: ["obstacle_layer", "voxel_layer", "recovery_layer", "inflation_layer"]
+      # Probable and confirmed maze exits from explore_lite (patch 0012): a
+      # keepout mask, lethal on each exit's opening. A filter runs after every
+      # layer, inflation too, so it marks only those cells: the robot can still
+      # drive up to an opening to check it, but no path or trajectory crosses
+      # it. maze.launch.py disables it when explore_lite isn't running.
+      filters: ["exit_keepout"]
+      exit_keepout:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: /explore/exit_filter_info
+        transform_tolerance: 0.5
+      # Virtual walls from maze_recovery's collision_recovery: where the robot
+      # hit something the lidar can't see (a wall below its scan plane). A
+      # separate obstacle layer, so lidar raytracing never clears them; marked
+      # before inflation, so paths keep the same distance as from real walls.
+      recovery_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        footprint_clearing_enabled: false
+        observation_sources: virtual_walls
+        virtual_walls:
+          topic: /collision_recovery/virtual_walls
+          data_type: "PointCloud2"
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 1000.0   # points are in the map frame, measured from its origin
+          obstacle_min_range: 0.0
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         # Corridors are 0.5 m (0.24 m from a wall to the centre line). Inflating
@@ -301,46 +343,51 @@ global_costmap:
       # wall cell away from their ends.
       # Smac only reports START_OCCUPIED when all 8 neighbours of the robot's
       # cell are blocked; at 0.18, 5 of 166 plan starts in run 17-32-27 would
-      # have been (robot centre 0.11-0.14 m from a wall), handled by the
-      # back-off in behavior_trees/navigate_maze.xml.
+      # have been (robot centre 0.11-0.14 m from a wall). The goal then fails,
+      # and after two failures in a row maze_recovery's collision_recovery
+      # backs the robot up along its path history (Nav2's own back-off is gone).
       robot_radius: 0.18
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "obstacle_layer", "voxel_layer", "inflation_layer"]
-      obstacle_layer:
+      # Only SLAM's map (static_layer), no live lidar layers. The map is built
+      # from the same lidar, and the live scans land a cell off Hector's map in
+      # places: in run 2026-12-09_23-48-40 they added about 110 wall cells
+      # beside the map's walls. Each was inflated to robot_radius and closed the
+      # one-cell lane left between Hector's 10 cm thick walls, so the planner
+      # found no path (208) within 0.06 s, 20 times, even back to the start.
+      # The local costmap keeps the live layers for avoiding obstacles.
+      plugins: ["static_layer", "recovery_layer", "inflation_layer"]
+      # Probable and confirmed maze exits from explore_lite (patch 0012): a
+      # keepout mask, lethal on each exit's opening. A filter runs after every
+      # layer, inflation too, so it marks only those cells: the robot can still
+      # drive up to an opening to check it, but no path or trajectory crosses
+      # it. maze.launch.py disables it when explore_lite isn't running.
+      filters: ["exit_keepout"]
+      exit_keepout:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: /explore/exit_filter_info
+        transform_tolerance: 0.5
+      # Virtual walls from maze_recovery's collision_recovery: where the robot
+      # hit something the lidar can't see (a wall below its scan plane). A
+      # separate obstacle layer, so lidar raytracing never clears them; marked
+      # before inflation, so paths keep the same distance as from real walls.
+      recovery_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
-        observation_sources: scan
-        scan:
-          topic: /scan
-          max_obstacle_height: 2.0
-          clearing: true
+        footprint_clearing_enabled: false
+        observation_sources: virtual_walls
+        virtual_walls:
+          topic: /collision_recovery/virtual_walls
+          data_type: "PointCloud2"
           marking: true
-          data_type: "LaserScan"
-          raytrace_max_range: 3.0
-          raytrace_min_range: 0.0
-          obstacle_max_range: 2.5
-          obstacle_min_range: 0.0
-      voxel_layer:
-        plugin: "nav2_costmap_2d::VoxelLayer"
-        enabled: true
-        publish_voxel_map: true
-        origin_z: 0.0
-        z_resolution: 0.05
-        z_voxels: 16
-        max_obstacle_height: 2.0
-        mark_threshold: 0
-        observation_sources: scan
-        scan:
-          topic: /scan
+          clearing: false
+          min_obstacle_height: 0.0
           max_obstacle_height: 2.0
-          clearing: true
-          marking: true
-          data_type: "LaserScan"
-          raytrace_max_range: 3.0
-          raytrace_min_range: 0.0
-          obstacle_max_range: 2.5
+          obstacle_max_range: 1000.0   # points are in the map frame, measured from its origin
           obstacle_min_range: 0.0
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
@@ -394,11 +441,16 @@ planner_server:
       # corridor (NavFn used the same value; with 0.5 it spammed "worldToMap
       # failed", 640 lines in run 2026-12-03_22-50-40).
       tolerance: 0.2
-      # Plan only through known free space. explore_lite sends a known free
-      # cell next to each frontier (patch 0010), so goals no longer lie in
-      # unexplored space. With true, paths cut through unknown cells and round
-      # the outside of the maze (run 2026-12-06_13-25-22).
-      allow_unknown: false
+      # Plan through unknown space too. With false, a frontier goal whose only
+      # mapped way in was a free strip narrower than robot_radius allows (the
+      # far side of the corridor still unmapped) had no path at all: error
+      # 208 in ~0.03 s, again and again (runs 2026-12-10_00-39-05 and
+      # 00-58-14). With true alone, paths left the maze through an exit and
+      # ran round the outside (run 2026-12-06_13-25-22), so explore_lite keeps
+      # every probable and confirmed exit out of both costmaps (exit_keepout
+      # below; patch 0012). maze.launch.py sets this back to false when
+      # explore_lite isn't running, as nothing then marks the exits.
+      allow_unknown: true
       # End the path facing along its last segment instead of the goal's yaw.
       # explore_lite always sends yaw 0, and the shim (rotate_to_goal_heading)
       # turned the robot in place to face map east at every goal, 70-90° off
@@ -441,7 +493,7 @@ behavior_server:
     robot_base_frame: base_link
     transform_timeout: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 1.0
+    max_rotational_vel: 1.5
     min_rotational_vel: 0.4
     rotational_acc_lim: 1.0      # avoid wheel slip; see FollowPath acc_lim_theta
     enable_stamped_cmd_vel: true
@@ -461,6 +513,8 @@ collision_monitor:
     base_frame_id: "base_footprint"
     odom_frame_id: "odom"
     cmd_vel_in_topic: "cmd_vel_smoothed"
+    # maze.launch.py renames this to cmd_vel_monitored with recovery:=true, so
+    # maze_recovery's collision_recovery can block it during a recovery.
     cmd_vel_out_topic: "cmd_vel"
     state_topic: "collision_monitor_state"
     transform_tolerance: 0.5

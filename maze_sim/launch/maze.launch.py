@@ -12,6 +12,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from nav2_common.launch import RewrittenYaml
 import xacro
 
 
@@ -99,6 +100,26 @@ def start_nav_and_explore(context):
     if nav or explore:
         if not os.path.isfile(nav_params):
             raise RuntimeError(f'Nav2 params file not found: {nav_params}')
+        rewrites = {}
+        if is_true(LaunchConfiguration('recovery').perform(context)):
+            actions += start_recovery(context, explore, use_sim_time)
+            # collision_recovery sits between Nav2 and the motors: Nav2's last
+            # stage (collision_monitor) publishes to cmd_vel_monitored and
+            # collision_recovery passes it on to cmd_vel, or blocks it.
+            rewrites['cmd_vel_out_topic'] = RECOVERY_CMD_IN
+        if not explore:
+            # Nothing marks the maze exits without explore_lite (its exit
+            # keepout mask), so don't plan through unknown space, where paths
+            # would leave the maze, and switch the filters off, as they would
+            # only warn that no mask came.
+            rewrites['planner_server.ros__parameters.GridBased.allow_unknown'] = 'false'
+            for costmap in ('global_costmap', 'local_costmap'):
+                rewrites[f'{costmap}.{costmap}.ros__parameters.exit_keepout.enabled'] = 'false'
+        if rewrites:
+            nav_params = RewrittenYaml(
+                source_file=nav_params,
+                param_rewrites=rewrites,
+                convert_types=True).perform(context)
         nav2_bringup = get_package_share_directory('nav2_bringup')
         actions.append(LogInfo(
             msg=f'Starting Nav2 in {NAV2_START_DELAY:g} s with: {nav_params}'))
@@ -138,6 +159,39 @@ def start_nav_and_explore(context):
             on_exit=on_exit,
         )]))
     return actions
+
+
+RECOVERY_CMD_IN = 'cmd_vel_monitored'
+
+
+def start_recovery(context, explore, use_sim_time):
+    """Start maze_recovery's collision_recovery (see its config/recovery.yaml).
+
+    The map frame starts at the robot's spawn pose, so the maze's cell corners
+    (multiples of the cell size in world coordinates) sit at -spawn in the map.
+    """
+    params = os.path.abspath(os.path.expanduser(
+        LaunchConfiguration('recovery_params').perform(context)))
+    if not os.path.isfile(params):
+        raise RuntimeError(f'Recovery params file not found: {params}')
+    x_pose = float(LaunchConfiguration('x_pose').perform(context))
+    y_pose = float(LaunchConfiguration('y_pose').perform(context))
+    return [
+        LogInfo(msg=f'Starting collision recovery with: {params}'),
+        Node(
+            package='maze_recovery',
+            executable='collision_recovery',
+            name='collision_recovery',
+            output='screen',
+            parameters=[params, {
+                'use_sim_time': is_true(use_sim_time),
+                'cmd_in_topic': RECOVERY_CMD_IN,
+                'resume_exploration': explore,
+                'grid_origin_x': -x_pose,
+                'grid_origin_y': -y_pose,
+            }],
+        ),
+    ]
 
 
 ROBOT_NAME = 'mecanum_bot'
@@ -214,7 +268,8 @@ def spawn_robot(context):
 
 MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'slam_backend', 'rviz',
                   'gui', 'nav', 'explore', 'shutdown_when_done', 'ekf', 'slam_params',
-                  'hector_params', 'nav_params', 'explore_params', 'ekf_params')
+                  'hector_params', 'nav_params', 'explore_params', 'ekf_params',
+                  'recovery', 'recovery_params')
 
 
 def start_monitor(context):
@@ -317,6 +372,16 @@ def generate_launch_description():
             'explore_params',
             default_value=os.path.join(maze_navigation, 'config', 'explore_maze.yaml'),
             description='explore_lite parameters file'),
+        DeclareLaunchArgument(
+            'recovery', default_value='true',
+            description='With Nav2 (nav or explore): run collision recovery. It detects a '
+                        'collision from the IMU, stops, backs up along the path history '
+                        'and adds a virtual wall so Nav2 plans around the spot'),
+        DeclareLaunchArgument(
+            'recovery_params',
+            default_value=os.path.join(get_package_share_directory('maze_recovery'),
+                                       'config', 'recovery.yaml'),
+            description='collision_recovery parameters file'),
         DeclareLaunchArgument(
             'monitor', default_value='true',
             description='Open the maze monitor (live view, run recording, and replay)'),

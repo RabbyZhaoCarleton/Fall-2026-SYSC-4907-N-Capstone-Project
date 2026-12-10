@@ -7,6 +7,7 @@ An autonomous robot that maps an unknown grid maze with a 2D lidar (SLAM), plans
 | `maze_description` | Robot model (URDF/xacro) |
 | `maze_navigation` | SLAM (slam_toolbox or Hector), Nav2 and explore_lite configuration |
 | `maze_bringup` | Hardware drivers and launch files for the real robot |
+| `maze_recovery` | Collision recovery: detects a collision, backs up and plans around the spot |
 | `maze_sim` | Gazebo worlds, maze generator, simulation launch files |
 
 ## Setup
@@ -79,20 +80,36 @@ ros2 launch maze_sim maze.launch.py [argument:=value ...]
 | `monitor_record` | `true` | Save the run to `~/maze_runs` (only with `monitor:=true`) |
 | `slam` | `true` | Start SLAM, using the backend chosen by `slam_backend` |
 | `slam_backend` | `slam_toolbox` | `slam_toolbox` or `hector` (see below) |
+| `recovery` | `true` | With Nav2: run collision recovery (see below) |
 | `ekf` | `true` | Fuse wheel odometry with the IMU gyro in an EKF; `false` uses wheel odometry alone |
 | `world` | `maze_sim/worlds/maze.sdf` | World file to load (see below) |
 | `x_pose`, `y_pose` | `0.25`, `-0.25` | Robot start position (m) |
 
-`--show-args` lists every argument, including the parameter-file overrides: `slam_params` (slam_toolbox), `hector_params` (Hector), `nav_params`, `explore_params` and `ekf_params`. Each defaults to the matching file in `maze_navigation/config/`.
+`--show-args` lists every argument, including the parameter-file overrides: `slam_params` (slam_toolbox), `hector_params` (Hector), `nav_params`, `explore_params` and `ekf_params`, each defaulting to the matching file in `maze_navigation/config/`, and `recovery_params` (`maze_recovery/config/recovery.yaml`).
 
 **SLAM backends.** `slam_toolbox` (the default) uses odometry as the starting guess for scan matching and closes loops. `hector` (`hector_mapping`, configured in `maze_navigation/config/hector_maze.yaml`) matches each scan against the map built so far, with no odometry and no loop closure. That makes it a useful check that mapping doesn't depend on the wheels, but it can lose track on fast turns. Both publish `/map` and `map -> odom`, so Nav2 and explore_lite work the same with either.
 
-**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits) and `maze_big.sdf` (3 m square, 3 exits). For example, to explore the big maze with Hector and no RViz:
+**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits), `maze_big.sdf` (3 m square, 3 exits) and `maze_big_low_wall.sdf` (the same maze with a wall too low for the lidar, for testing collision recovery). For example, to explore the big maze with Hector and no RViz:
 
 ```bash
 ros2 launch maze_sim maze.launch.py world:=$(ros2 pkg prefix maze_sim)/share/maze_sim/worlds/maze_big.sdf \
   slam_backend:=hector explore:=true rviz:=false
 ```
+
+**Collision recovery** (`maze_recovery`, on by default whenever Nav2 runs). The lidar can't see a wall lower than its scan plane, so the robot can drive into one. The `collision_recovery` node sits between Nav2 and the motors and:
+
+1. **Detects the collision.** It compares the IMU's acceleration with the acceleration the current movement command should produce, and calls it a collision when deceleration along the direction of travel exceeds a threshold that grows with speed and turn rate. Slow bumps barely register on the IMU, so it also calls it a collision when the command keeps asking for motion but the lidar ranges don't change. It also steps in when the robot is **stuck**: Nav2 has failed two goals in a row for a reason on the robot's side, such as being too close to a wall to plan. Failures about the goal (no path to that frontier, goal occupied or off the map) don't count, nor does a goal replaced by a newer one; a goal that succeeds resets the count. If it gets stuck three times at the same spot, it stops trying there and logs an error instead of looping. And it steps in when the robot has **left the maze**: once explore_lite has found a maze exit, being on unmapped ground for 1.5 s means the robot crossed one. Then it drives back along its path history only until it is on mapped ground again, centres in that cell and resumes.
+2. **Stops.** It blocks every Nav2 command, pauses explore_lite, cancels Nav2's goals (including any sent while it recovers), and logs the event to `~/maze_runs/collisions.csv` and the terminal.
+3. **Backs up** along the robot's recorded path history until it is equally far from two opposite walls (or at a cell centre), never bringing its centre within 0.20 m of a wall behind it. It then moves to the centre of the cell it's in, sliding sideways if needed (the robot is mecanum). The centre is 0.25 m from every wall, so Nav2 can plan from there.
+4. **Avoids the spot.** It adds a virtual wall along the cell edge it hit, which Nav2's costmaps treat like a real wall, so the next path goes through other cells. Then it clears Nav2's costmaps of stale marks and resumes exploring. If the lidar can see what was hit (a scrape against a known wall), or the robot was stuck rather than hit something, it backs up but adds no wall.
+
+To try it:
+
+```bash
+ros2 launch maze_sim maze.launch.py world:=$(ros2 pkg prefix maze_sim)/share/maze_sim/worlds/maze_big_low_wall.sdf explore:=true
+```
+
+Nav2's own recovery behaviours (costmap clearing, spin, wait, back up) are switched off in its behaviour trees (`maze_navigation/config/behavior_trees/`), so a failed plan or path fails the goal at once and `collision_recovery` is the only thing that recovers. Thresholds and distances are in `maze_recovery/config/recovery.yaml`. To tune detection, watch `ros2 topic echo /collision_recovery/imu_check` (x: unexplained deceleration, y: threshold, z: speed). In RViz, add `/collision_recovery/markers` (virtual walls and hits) and `/collision_recovery/path_history`. The virtual walls assume the maze grid starts at the world origin with 0.5 m cells, the same as `make_maze.py`.
 
 Useful commands while it runs (from a second terminal):
 

@@ -1,0 +1,25 @@
+# Test layout: an unexplored pocket right beside a maze exit.
+#
+# The exit is the gap in the top wall above the third cell (x 1.0-1.5 m).
+# The robot starts in the top-left cell and sees the exit almost at once.
+# The pocket is the two top-right cells. Only the wall at x = 1.5 m separates
+# it from the exit cell, and the robot can only get in from below, through the
+# far right column, after going around the whole maze.
+#
+# Looking up into the pocket from its entrance, the robot sees most of it. The
+# corner beside the exit (around x 1.5-1.9, y -0.1 to -0.5) stays hidden until
+# it drives in. That hidden corner's frontier can come within
+# frontier_match_radius (0.3 m) of the exit's recorded point. If it does,
+# explore_lite labels it an exit too and stops without exploring it.
+#
+# Cells are 0.5 m. Origin is the top-left corner; y points up, so rows go down.
+# Generate the world with:  scripts/make_maze.py layouts/exit_pocket.txt
++--+--+  +--+--+
+|        |     |
++--+--+  +--+  +
+|        |  |  |
++  +--+--+  +  +
+|  |        |  |
++  +--+  +--+  +
+|              |
++--+--+--+--+--+

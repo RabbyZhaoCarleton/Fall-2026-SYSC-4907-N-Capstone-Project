@@ -5,13 +5,14 @@ import subprocess
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (AppendEnvironmentVariable, DeclareLaunchArgument,
+from launch.actions import (DeclareLaunchArgument,
                             IncludeLaunchDescription, LogInfo, OpaqueFunction,
                             Shutdown, TimerAction)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+import xacro
 
 
 def start_gazebo_server(context):
@@ -139,71 +140,76 @@ def start_nav_and_explore(context):
     return actions
 
 
-def spawn_robot(context):
-    """Spawn the TurtleBot3 and bridge its topics; with ekf:=true, also start the EKF.
+ROBOT_NAME = 'mecanum_bot'
 
-    Without the EKF this is turtlebot3_gazebo's own spawn launch, where Gazebo's
-    wheel odometry publishes odom -> base_footprint. With the EKF, that transform
-    is left out of the bridge and robot_localization publishes it instead.
+
+def robot_description_cmd(context):
+    """Start robot_state_publisher with the mecanum robot (maze_description xacro)."""
+    xacro_file = os.path.join(get_package_share_directory('maze_description'),
+                              'urdf', 'mecanum_robot.urdf.xacro')
+    robot_description = xacro.process_file(xacro_file, mappings={'sim': 'true'}).toxml()
+    use_sim_time = is_true(LaunchConfiguration('use_sim_time').perform(context))
+    return [Node(
+        package='robot_state_publisher',
+        executable='robot_state_publisher',
+        name='robot_state_publisher',
+        output='screen',
+        parameters=[{'use_sim_time': use_sim_time, 'robot_description': robot_description}],
+    )]
+
+
+def spawn_robot(context):
+    """Spawn the mecanum robot and bridge its topics; with ekf:=true, also start the EKF.
+
+    Gazebo loads the robot from /robot_description (robot_state_publisher). Its
+    MecanumDrive plugin publishes wheel odometry and odom -> base_footprint.
+    Without the EKF that transform is bridged to /tf. With the EKF it is left
+    out and robot_localization publishes it instead.
     """
-    tb3_gazebo = get_package_share_directory('turtlebot3_gazebo')
     x_pose = LaunchConfiguration('x_pose').perform(context)
     y_pose = LaunchConfiguration('y_pose').perform(context)
-    if not is_true(LaunchConfiguration('ekf').perform(context)):
-        return [IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                os.path.join(tb3_gazebo, 'launch', 'spawn_turtlebot3.launch.py')),
-            launch_arguments={'x_pose': x_pose, 'y_pose': y_pose}.items(),
-        )]
-
-    model = os.environ.get('TURTLEBOT3_MODEL', 'burger')
-    if model != 'burger':
-        raise RuntimeError(
-            f'ekf:=true has a bridge config for the burger only (TURTLEBOT3_MODEL={model}). '
-            'Use ekf:=false or add a bridge config for this model.')
-    ekf_params = os.path.abspath(os.path.expanduser(
-        LaunchConfiguration('ekf_params').perform(context)))
-    if not os.path.isfile(ekf_params):
-        raise RuntimeError(f'EKF params file not found: {ekf_params}')
     use_sim_time = is_true(LaunchConfiguration('use_sim_time').perform(context))
     maze_sim = get_package_share_directory('maze_sim')
 
-    return [
+    actions = [
         Node(
             package='ros_gz_sim',
             executable='create',
-            arguments=['-name', model,
-                       '-file', os.path.join(tb3_gazebo, 'models', 'turtlebot3_' + model,
-                                             'model.sdf'),
-                       '-x', x_pose, '-y', y_pose, '-z', '0.01'],
+            arguments=['-name', ROBOT_NAME, '-topic', 'robot_description',
+                       '-x', x_pose, '-y', y_pose, '-z', '0.005'],
             output='screen',
         ),
         Node(
             package='ros_gz_bridge',
             executable='parameter_bridge',
             arguments=['--ros-args', '-p', 'config_file:=' + os.path.join(
-                maze_sim, 'config', 'turtlebot3_burger_bridge.yaml')],
-            output='screen',
-        ),
-        # Gazebo stamps IMU messages with its own frame name (model/link/sensor),
-        # which is not in the robot's TF tree. Tie it to imu_link so the EKF can
-        # use the IMU.
-        Node(
-            package='tf2_ros',
-            executable='static_transform_publisher',
-            arguments=['--frame-id', 'imu_link',
-                       '--child-frame-id', f'{model}/imu_link/tb3_imu'],
-            parameters=[{'use_sim_time': use_sim_time}],
-            output='screen',
-        ),
-        Node(
-            package='robot_localization',
-            executable='ekf_node',
-            name='ekf_filter_node',
-            parameters=[ekf_params, {'use_sim_time': use_sim_time}],
+                maze_sim, 'config', 'mecanum_bridge.yaml')],
             output='screen',
         ),
     ]
+
+    if not is_true(LaunchConfiguration('ekf').perform(context)):
+        actions.append(Node(
+            package='ros_gz_bridge',
+            executable='parameter_bridge',
+            name='odom_tf_bridge',
+            arguments=['/tf@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V'],
+            output='screen',
+        ))
+        return actions
+
+    ekf_params = os.path.abspath(os.path.expanduser(
+        LaunchConfiguration('ekf_params').perform(context)))
+    if not os.path.isfile(ekf_params):
+        raise RuntimeError(f'EKF params file not found: {ekf_params}')
+    actions.append(Node(
+        package='robot_localization',
+        executable='ekf_node',
+        name='ekf_filter_node',
+        parameters=[ekf_params, {'use_sim_time': use_sim_time}],
+        output='screen',
+    ))
+    return actions
 
 
 MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'slam_backend', 'rviz',
@@ -235,8 +241,6 @@ def start_monitor(context):
 
 
 def generate_launch_description():
-    tb3_gazebo = get_package_share_directory('turtlebot3_gazebo')
-    launch_file_dir = os.path.join(tb3_gazebo, 'launch')
     ros_gz_sim = get_package_share_directory('ros_gz_sim')
     slam_toolbox = get_package_share_directory('slam_toolbox')
     maze_sim = get_package_share_directory('maze_sim')
@@ -331,16 +335,6 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('gui')),
     )
 
-    robot_state_publisher_cmd = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(launch_file_dir, 'robot_state_publisher.launch.py')
-        ),
-        launch_arguments={'use_sim_time': use_sim_time}.items(),
-    )
-
-    set_env_vars_resources = AppendEnvironmentVariable(
-        'GZ_SIM_RESOURCE_PATH', os.path.join(tb3_gazebo, 'models'))
-
     def start_slam(context):
         """Start the SLAM backend chosen by slam_backend, if slam is true.
 
@@ -401,10 +395,9 @@ def generate_launch_description():
     ld = LaunchDescription()
     for arg in declare_args:
         ld.add_action(arg)
-    ld.add_action(set_env_vars_resources)
     ld.add_action(OpaqueFunction(function=start_gazebo_server))
     ld.add_action(gzclient_cmd)
-    ld.add_action(robot_state_publisher_cmd)
+    ld.add_action(OpaqueFunction(function=robot_description_cmd))
     ld.add_action(OpaqueFunction(function=spawn_robot))
     ld.add_action(slam_cmd)
     ld.add_action(rviz_cmd)

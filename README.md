@@ -89,4 +89,6 @@ ros2 topic pub --once /explore/resume std_msgs/msg/Bool "{data: false}"     # pa
 
 **Change the maze:** edit the ASCII drawing in `maze_sim/scripts/make_maze.py` and run it; it writes `maze_sim/worlds/maze.sdf`.
 
+**The robot** is the four-wheel mecanum chassis we use (Swaytail/SZDoit MC200), modelled in `maze_description/urdf/mecanum_robot.urdf.xacro`: a 200 × 150 × 3 mm top plate 80 mm above the floor, 80 mm mecanum wheels under its long sides (about 200 × 230 mm overall), IMU at the centre of the body, RPLIDAR C1 30 mm behind it on the plate. Wheelbase (110 mm) and track (193 mm) are estimates from the product photo; measure the real robot and correct the values at the top of the xacro. `cmd_vel` takes `linear.y` for sideways driving (Nav2 does not use it yet). The simulated lidar keeps the TurtleBot3 LDS settings (5 Hz, 360 points, 3.5 m) that the SLAM and Nav2 configs are tuned for.
+
 **Common problems:** "A Gazebo server is already running" or the robot stutters → run `gzkill`. Gazebo/RViz slow → `python3 tools/check_gpu.py`; if it says `llvmpipe`, rerun `./setup.sh`. Gazebo window crashes → use `gui:=false`. RViz ignores clicks → minimize and restore it, or `wsl --shutdown` from PowerShell.

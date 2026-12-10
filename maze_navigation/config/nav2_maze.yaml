@@ -218,7 +218,10 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      robot_radius: 0.11   # see global_costmap robot_radius
+      # The mecanum robot (maze_description): 0.200 m long (the plate) and
+      # 0.230 m wide (the wheels' outer faces), centred on base_link, plus 1 cm.
+      # DWB checks its trajectories with this outline.
+      footprint: "[[0.11, 0.125], [0.11, -0.125], [-0.11, -0.125], [-0.11, 0.125]]"
       plugins: ["obstacle_layer", "voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -279,11 +282,22 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_link
       transform_tolerance: 0.5
-      # A little larger than the burger (about 0.105 m), so planned paths keep a
-      # margin from walls. Much larger would leave only a thin drivable lane
-      # down the middle of the 0.5 m corridors, which small map changes keep
-      # cutting and reopening.
-      robot_radius: 0.15
+      # The hard minimum distance between a planned path and a wall: Smac
+      # treats every cell within this of an occupied cell as blocked. On the
+      # 5 cm grid only steps matter: 0.15 let paths pass 0.158 m from a wall
+      # cell's centre, 0.16-0.18 all give 0.200 m, 0.19-0.20 give 0.206 m,
+      # and from 0.21 the finished maze splits apart (0.48 m corridors).
+      # 0.18 (was 0.15) leaves a lane mostly 2 cells wide down each corridor.
+      # On the maps of runs 2026-12-06_14-26-35, 2026-12-09_16-38-33 and
+      # 2026-12-09_17-32-27 it cut off nothing in the finished maze and briefly
+      # cut a half-mapped corridor in 3-10 frames per run, the same as at 0.16.
+      # At 0.15, 14 of 144 paths in run 17-32-27 passed 0.11-0.18 m from a
+      # wall cell away from their ends.
+      # Smac only reports START_OCCUPIED when all 8 neighbours of the robot's
+      # cell are blocked; at 0.18, 5 of 166 plan starts in run 17-32-27 would
+      # have been (robot centre 0.11-0.14 m from a wall), handled by the
+      # back-off in behavior_trees/navigate_maze.xml.
+      robot_radius: 0.18
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "voxel_layer", "inflation_layer"]
@@ -450,9 +464,11 @@ collision_monitor:
     enable_stamped_cmd_vel: true
     use_realtime_priority: false
     polygons: ["PolygonStop", "PolygonSlow", "FootprintApproach"]
+    # Stop and slow-down zones: the robot's outline (0.200 x 0.230 m), so they
+    # trigger only at contact, as the 0.1 m circle/square did on the burger.
     PolygonStop:
-      type: "circle"
-      radius: 0.1
+      type: "polygon"
+      points: "[[0.1, 0.115], [0.1, -0.115], [-0.1, -0.115], [-0.1, 0.115]]"
       action_type: "stop"
       min_points: 4
       visualize: true

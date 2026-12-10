@@ -3,6 +3,8 @@ project(maze_description)
 
 find_package(ament_cmake REQUIRED)
 
-# Placeholder package. Add install(DIRECTORY ...) rules once it has content.
+install(DIRECTORY urdf
+  DESTINATION share/${PROJECT_NAME}
+)
 
 ament_package()

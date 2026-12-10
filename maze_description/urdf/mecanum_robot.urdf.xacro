@@ -1,0 +1,260 @@
+<?xml version="1.0"?>
+<!--
+  The maze robot: Swaytail / SZDoit MC200 four-wheel mecanum chassis (Amazon
+  ASIN B09KL37P43), an IMU at the centre of the body and an RPLIDAR C1 a little
+  behind it.
+
+  MC200 from the product page and its dimension photo:
+    top plate           200 x 150 x 3 mm aluminium alloy, black
+    plate height        80 mm from the floor to the underside of the plate
+    wheels              4 x 80 mm mecanum, 37 mm wide, 9 rollers, 120 g each,
+                        under the plate's long (200 mm) sides, outboard of it
+    motors              4 x 25 mm metal gear motors with Hall encoders (the
+                        photo; the title says "TT motor"), each on an L bracket
+                        hanging from the plate, lying along its wheel's axle
+    weight              about 1000 g without electronics
+  Wheelbase and track are not published. The values below are estimates from
+  the dimension photo: the two wheels on a side are close together (about
+  110 mm apart), and since an 80 mm wheel reaches the plate's underside the
+  wheels must sit just outside its 150 mm width. Measure the real robot (wheel
+  centre to wheel centre) and correct them; the Gazebo drive plugin reads the
+  same values.
+
+  Frames (x forward along the 200 mm side, y left, z up):
+    base_footprint  on the floor below the centre of the plate
+    base_link       centre of the chassis at wheel axle height
+    imu_link        centre of the body, on the top plate
+    base_scan       lidar scan plane, lidar_x behind the IMU
+
+  Usage:
+    xacro mecanum_robot.urdf.xacro              # with the Gazebo plugins (simulation)
+    xacro mecanum_robot.urdf.xacro sim:=false   # robot only (real robot)
+-->
+<robot name="mecanum_bot" xmlns:xacro="http://www.ros.org/wiki/xacro"
+       xmlns:gz="http://gazebosim.org/schema">
+
+  <xacro:arg name="sim" default="true"/>
+
+  <!-- ===================================================== chassis (MC200) -->
+  <xacro:property name="plate_length" value="0.200"/>     <!-- along x -->
+  <xacro:property name="plate_width" value="0.150"/>      <!-- along y -->
+  <xacro:property name="plate_thickness" value="0.003"/>
+  <xacro:property name="plate_bottom_z" value="0.080"/>   <!-- floor to plate underside -->
+
+  <xacro:property name="wheel_radius" value="0.040"/>     <!-- 80 mm mecanum wheel -->
+  <xacro:property name="wheel_width" value="0.037"/>
+  <xacro:property name="wheel_mass" value="0.120"/>
+  <xacro:property name="wheel_rollers" value="9"/>
+
+  <!-- ESTIMATES, measure the robot: wheel centre to wheel centre. -->
+  <xacro:property name="wheelbase" value="0.110"/>        <!-- front to rear axle -->
+  <xacro:property name="track" value="0.193"/>            <!-- left to right wheel; inner faces 3 mm outside the plate -->
+
+  <!-- Motor brackets (3 mm L plates under the plate edge) and 25 mm gear
+       motors (about 60 mm long with gearbox and encoder) pointing inwards. -->
+  <xacro:property name="bracket_thickness" value="0.003"/>
+  <xacro:property name="bracket_length" value="0.040"/>   <!-- along x -->
+  <xacro:property name="motor_radius" value="0.0125"/>
+  <xacro:property name="motor_length" value="0.060"/>
+
+  <!-- Chassis about 0.52 kg (1000 g kit minus the wheels) plus about 0.40 kg of
+       electronics (Raspberry Pi 5, motor driver, battery). -->
+  <xacro:property name="body_mass" value="0.92"/>
+
+  <!-- ================================================================ sensors -->
+  <!-- IMU at the centre of the body, on the top plate. -->
+  <xacro:property name="imu_x" value="0.0"/>
+
+  <!-- RPLIDAR C1 (55.6 x 55.6 x 41.3 mm, 110 g) on the top plate, a little
+       behind the IMU. -->
+  <xacro:property name="lidar_x" value="-0.030"/>
+  <xacro:property name="lidar_size" value="0.0556"/>
+  <xacro:property name="lidar_height" value="0.0413"/>
+  <xacro:property name="lidar_scan_height" value="0.030"/> <!-- scan plane above the lidar's base -->
+  <xacro:property name="lidar_mass" value="0.110"/>
+
+  <!-- ================================================================ helpers -->
+  <xacro:property name="axle_z" value="${wheel_radius}"/>  <!-- base_link above the floor -->
+  <xacro:property name="plate_top_z" value="${plate_bottom_z + plate_thickness}"/>
+  <!-- Bracket centre in y: just inside the wheel's inner face. -->
+  <xacro:property name="bracket_y" value="${track / 2 - wheel_width / 2 - 0.004}"/>
+  <xacro:property name="body_bottom_z" value="${axle_z - motor_radius}"/>  <!-- lowest point of the motors -->
+
+  <xacro:macro name="box_inertia" params="m x y z">
+    <inertia ixx="${m * (y*y + z*z) / 12}" ixy="0" ixz="0"
+             iyy="${m * (x*x + z*z) / 12}" iyz="0"
+             izz="${m * (x*x + y*y) / 12}"/>
+  </xacro:macro>
+
+  <material name="chassis_black"><color rgba="0.12 0.12 0.12 1"/></material>
+  <material name="motor_silver"><color rgba="0.80 0.80 0.82 1"/></material>
+  <material name="hub_silver"><color rgba="0.70 0.70 0.72 1"/></material>
+  <material name="roller_grey"><color rgba="0.25 0.25 0.25 1"/></material>
+  <material name="lidar_dark"><color rgba="0.15 0.15 0.18 1"/></material>
+  <material name="imu_blue"><color rgba="0.10 0.30 0.80 1"/></material>
+
+  <!-- ================================================================== body -->
+  <link name="base_footprint"/>
+
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${axle_z}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Bracket and motor of one wheel (visual only). -->
+  <xacro:macro name="motor_mount" params="name x_sign y_sign">
+    <visual name="${name}_bracket_visual">
+      <origin xyz="${x_sign * wheelbase / 2} ${y_sign * bracket_y} ${(plate_bottom_z - body_bottom_z) / 2 + body_bottom_z - axle_z}" rpy="0 0 0"/>
+      <geometry><box size="${bracket_length} ${bracket_thickness} ${plate_bottom_z - body_bottom_z}"/></geometry>
+      <material name="chassis_black"/>
+    </visual>
+    <visual name="${name}_motor_visual">
+      <origin xyz="${x_sign * wheelbase / 2} ${y_sign * (bracket_y - bracket_thickness / 2 - motor_length / 2)} 0" rpy="${pi / 2} 0 0"/>
+      <geometry><cylinder radius="${motor_radius}" length="${motor_length}"/></geometry>
+      <material name="motor_silver"/>
+    </visual>
+  </xacro:macro>
+
+  <link name="base_link">
+    <visual name="plate_visual">
+      <origin xyz="0 0 ${plate_bottom_z + plate_thickness / 2 - axle_z}" rpy="0 0 0"/>
+      <geometry><box size="${plate_length} ${plate_width} ${plate_thickness}"/></geometry>
+      <material name="chassis_black"/>
+    </visual>
+    <xacro:motor_mount name="front_left" x_sign="1" y_sign="1"/>
+    <xacro:motor_mount name="front_right" x_sign="1" y_sign="-1"/>
+    <xacro:motor_mount name="rear_left" x_sign="-1" y_sign="1"/>
+    <xacro:motor_mount name="rear_right" x_sign="-1" y_sign="-1"/>
+    <!-- One box the size of the plate, from the bottom of the motors to the top
+         of the plate; walls only ever meet the plate's edges or the wheels.
+         The collision is left unnamed: Gazebo's URDF converter then names it
+         base_link_collision, the name mecanum_robot.gazebo.xacro refers to. -->
+    <collision>
+      <origin xyz="0 0 ${(plate_top_z + body_bottom_z) / 2 - axle_z}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${plate_length} ${plate_width} ${plate_top_z - body_bottom_z}"/>
+      </geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 ${(plate_top_z + body_bottom_z) / 2 - axle_z}" rpy="0 0 0"/>
+      <mass value="${body_mass}"/>
+      <xacro:box_inertia m="${body_mass}" x="${plate_length}" y="${plate_width}"
+                         z="${plate_top_z - body_bottom_z}"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================ wheels -->
+  <!-- Visual rollers, recursively placed round the wheel. Roller k sits at angle
+       theta about the wheel axle (y); its axis is tilted 45 degrees from the
+       axle, towards +x (side = 1) or -x (side = -1) at the bottom of the wheel.
+       The orientation is Ry(theta) * Rz(phi) * Ry(pi/2), written out as roll,
+       pitch, yaw. The angles skip 0 and pi, where that conversion is singular. -->
+  <xacro:macro name="rollers" params="k side">
+    <xacro:if value="${k &lt; wheel_rollers}">
+      <xacro:property name="theta" value="${pi * (4 * k + 1) / (2 * wheel_rollers)}"/>
+      <xacro:property name="phi" value="${side * pi / 4}"/>
+      <xacro:property name="roller_r" value="0.011"/>
+      <visual name="roller_${k}_visual">
+        <origin xyz="${(wheel_radius - roller_r) * sin(theta)} 0 ${(wheel_radius - roller_r) * cos(theta)}"
+                rpy="${atan2(sin(phi) * sin(theta), -cos(phi) * sin(theta))} ${asin(cos(theta))} ${atan2(0, -sin(theta))}"/>
+        <geometry><cylinder radius="${roller_r}" length="0.034"/></geometry>
+        <material name="roller_grey"/>
+      </visual>
+      <xacro:rollers k="${k + 1}" side="${side}"/>
+    </xacro:if>
+  </xacro:macro>
+
+  <!-- x_sign: 1 front, -1 rear. y_sign: 1 left, -1 right. roller_side gives the
+       roller direction at the contact patch: rollers on the front-left and
+       rear-right wheels run along (1, -1), on the other two along (1, 1), so
+       seen from above the contact rollers form an X. -->
+  <xacro:macro name="mecanum_wheel" params="name x_sign y_sign roller_side">
+    <joint name="${name}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${name}_wheel_link"/>
+      <origin xyz="${x_sign * wheelbase / 2} ${y_sign * track / 2} 0" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>   <!-- positive spin drives the robot forward -->
+      <limit effort="2.0" velocity="30.0"/>
+    </joint>
+
+    <link name="${name}_wheel_link">
+      <visual name="${name}_hub_visual">
+        <origin xyz="0 0 0" rpy="${pi / 2} 0 0"/>
+        <geometry><cylinder radius="${wheel_radius - 0.020}" length="${wheel_width}"/></geometry>
+        <material name="hub_silver"/>
+      </visual>
+      <xacro:rollers k="0" side="${roller_side}"/>
+      <collision>
+        <origin xyz="0 0 0" rpy="${pi / 2} 0 0"/>
+        <geometry><cylinder radius="${wheel_radius}" length="${wheel_width}"/></geometry>
+      </collision>
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="${wheel_mass}"/>
+        <inertia ixx="${wheel_mass * (3 * wheel_radius**2 + wheel_width**2) / 12}" ixy="0" ixz="0"
+                 iyy="${wheel_mass * wheel_radius**2 / 2}" iyz="0"
+                 izz="${wheel_mass * (3 * wheel_radius**2 + wheel_width**2) / 12}"/>
+      </inertial>
+    </link>
+  </xacro:macro>
+
+  <xacro:mecanum_wheel name="front_left" x_sign="1" y_sign="1" roller_side="1"/>
+  <xacro:mecanum_wheel name="front_right" x_sign="1" y_sign="-1" roller_side="-1"/>
+  <xacro:mecanum_wheel name="rear_left" x_sign="-1" y_sign="1" roller_side="-1"/>
+  <xacro:mecanum_wheel name="rear_right" x_sign="-1" y_sign="-1" roller_side="1"/>
+
+  <!-- =================================================================== IMU -->
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="${imu_x} 0 ${plate_top_z + 0.002 - axle_z}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="imu_link">
+    <visual name="imu_visual">
+      <geometry><box size="0.025 0.020 0.004"/></geometry>
+      <material name="imu_blue"/>
+    </visual>
+    <inertial>
+      <mass value="0.005"/>
+      <xacro:box_inertia m="0.005" x="0.025" y="0.020" z="0.004"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================= lidar -->
+  <!-- base_scan is the scan plane (the frame the scan is reported in). -->
+  <joint name="lidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_scan"/>
+    <origin xyz="${lidar_x} 0 ${plate_top_z + lidar_scan_height - axle_z}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="base_scan">
+    <visual name="lidar_base_visual">
+      <origin xyz="0 0 ${(lidar_height - 0.016) / 2 - lidar_scan_height}" rpy="0 0 0"/>
+      <geometry><box size="${lidar_size} ${lidar_size} ${lidar_height - 0.016}"/></geometry>
+      <material name="lidar_dark"/>
+    </visual>
+    <visual name="lidar_head_visual">
+      <origin xyz="0 0 ${lidar_height - 0.008 - lidar_scan_height}" rpy="0 0 0"/>
+      <geometry><cylinder radius="${lidar_size / 2 - 0.002}" length="0.016"/></geometry>
+      <material name="lidar_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${lidar_height / 2 - lidar_scan_height}" rpy="0 0 0"/>
+      <geometry><box size="${lidar_size} ${lidar_size} ${lidar_height}"/></geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 ${lidar_height / 2 - lidar_scan_height}" rpy="0 0 0"/>
+      <mass value="${lidar_mass}"/>
+      <xacro:box_inertia m="${lidar_mass}" x="${lidar_size}" y="${lidar_size}" z="${lidar_height}"/>
+    </inertial>
+  </link>
+
+  <!-- =============================================================== Gazebo -->
+  <xacro:if value="$(arg sim)">
+    <xacro:include filename="$(find maze_description)/urdf/mecanum_robot.gazebo.xacro"/>
+  </xacro:if>
+
+</robot>

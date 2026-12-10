@@ -1,0 +1,59 @@
+diff --git a/nav2_dwb_controller/dwb_core/src/dwb_local_planner.cpp b/nav2_dwb_controller/dwb_core/src/dwb_local_planner.cpp
+index 64757f31..6214ded6 100644
+--- a/nav2_dwb_controller/dwb_core/src/dwb_local_planner.cpp
++++ b/nav2_dwb_controller/dwb_core/src/dwb_local_planner.cpp
+@@ -498,17 +498,6 @@ DWBLocalPlanner::transformGlobalPlan(
+     transform_start_threshold = dist_threshold;
+   }
+ 
+-  // Set the maximum distance we'll include points after the part of the plan
+-  // near the robot (the end of the plan). This determines the amount of the
+-  // plan passed on to the critics
+-  double transform_end_threshold;
+-  double forward_prune_dist = forward_prune_distance_;
+-  if (shorten_transformed_plan_) {
+-    transform_end_threshold = std::min(dist_threshold, forward_prune_dist);
+-  } else {
+-    transform_end_threshold = dist_threshold;
+-  }
+-
+   // Find the first pose in the global plan that's further than forward prune distance
+   // from the robot using integrated distance
+   auto prune_point = nav2_util::geometry_utils::first_after_integrated_distance(
+@@ -522,14 +511,33 @@ DWBLocalPlanner::transformGlobalPlan(
+       return euclidean_distance(robot_pose.pose, global_plan_pose) < transform_start_threshold;
+     });
+ 
+-  // Find the first pose in the end of the plan that's further than transform_end_threshold
+-  // from the robot using integrated distance
++  // Find the first pose in the end of the plan that's outside the local costmap.
+   auto transformation_end = std::find_if(
+     transformation_begin, global_plan_.poses.end(),
+     [&](const auto & global_plan_pose) {
+-      return euclidean_distance(global_plan_pose, robot_pose.pose) > transform_end_threshold;
++      return euclidean_distance(global_plan_pose, robot_pose.pose) > dist_threshold;
+     });
+ 
++  // With shorten_transformed_plan, also end the plan forward_prune_distance
++  // along the path from the pose closest to the robot. (Upstream cut it at
++  // that straight-line distance from the robot instead. Where the path doubles
++  // back around a wall end, the whole U-turn is within that distance, so the
++  // last pose, the goal the critics aim at, lay behind the wall.)
++  if (shorten_transformed_plan_) {
++    auto closest_point = nav2_util::geometry_utils::min_by(
++      transformation_begin, std::min(prune_point, transformation_end),
++      [&](const auto & global_plan_pose) {
++        return euclidean_distance(robot_pose.pose, global_plan_pose);
++      });
++    if (closest_point == std::min(prune_point, transformation_end)) {
++      closest_point = transformation_begin;  // empty search range
++    }
++    transformation_end = std::min(
++      transformation_end,
++      nav2_util::geometry_utils::first_after_integrated_distance(
++        closest_point, transformation_end, forward_prune_distance_));
++  }
++
+   // Transform the near part of the global plan into the robot's frame of reference.
+   nav_2d_msgs::msg::Path2D transformed_plan;
+   transformed_plan.header.frame_id = costmap_ros_->getGlobalFrameID();

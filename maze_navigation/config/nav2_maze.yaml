@@ -178,6 +178,12 @@ controller_server:
       # goal the frontier itself, possibly just behind a wall; the goal critics
       # then pull the robot to face it through the wall instead of following
       # the path. A short range keeps the local goal on the path ahead.
+      # Upstream DWB measured this in a straight line from the robot, so where
+      # the path doubled back round a wall end the local goal still landed in
+      # the next corridor. The robot stopped and swung back and forth 0.27 m
+      # before a U-turn (run 2026-12-09_16-38-33, 247-313 s).
+      # patches/navigation2 measures it along the path, from the pose nearest
+      # the robot.
       forward_prune_distance: 0.5
       short_circuit_trajectory_evaluation: true
       stateful: true
@@ -476,7 +482,7 @@ collision_monitor:
       enabled: true
     PolygonSlow:
       type: "polygon"
-      points: "[[0.1, 0.1], [0.1, -0.1], [-0.1, -0.1], [-0.1, 0.1]]"
+      points: "[[0.1, 0.115], [0.1, -0.115], [-0.1, -0.115], [-0.1, 0.115]]"
       action_type: "slowdown"
       min_points: 4
       slowdown_ratio: 0.3

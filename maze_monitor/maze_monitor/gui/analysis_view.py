@@ -292,7 +292,7 @@ class AnalysisView(QWidget):
             scan = track.latest(t)[1] if track is not None else None
             clear = {k: g(f'clear.{k}') for k in ('front', 'left', 'back', 'right')}
             near, contact = cfg.th('near_wall_clearance'), cfg.th('contact_clearance')
-            self.sur.set_state(scan, cfg.robot_radius, near, contact, clear,
+            self.sur.set_state(scan, cfg.footprint, near, contact, clear,
                                g('clear.min'), g('clear.bearing'), units)
             n = g('clear.min')
             if n is not None:
@@ -454,19 +454,20 @@ class AnalysisView(QWidget):
             if scan is not None:
                 xs, ys = [], []
                 c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+                fp = self.config.footprint
                 for k in range(0, len(scan.ranges), 2):
                     r = scan.ranges[k]
                     if not (scan.range_min <= r <= scan.range_max):
                         continue
                     a = scan.angle_min + k * scan.angle_increment
-                    lx, ly = r * math.cos(a), r * math.sin(a)
+                    lx, ly = fp.lidar_x + r * math.cos(a), fp.lidar_y + r * math.sin(a)
                     xs.append(pose.x + c * lx - s * ly)
                     ys.append(pose.y + s * lx + c * ly)
                 scan_pts = (xs, ys)
         if not visible('/odom'):
             pose, trail = None, None
         self.map.set_overlays(pose, trail, plan, goal if visible('/plan') else None,
-                              frontiers, events, scan_pts, self.config.robot_radius)
+                              frontiers, events, scan_pts, self.config.footprint)
 
     @staticmethod
     def _frontiers(tl, t, visible):

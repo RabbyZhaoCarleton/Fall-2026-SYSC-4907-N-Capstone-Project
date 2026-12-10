@@ -121,7 +121,9 @@ current problem. Under it, a few sentences describe the following:
 
 The map shows the SLAM map with these overlays:
 
-*   The robot as a circle with a line for its heading, and its trail in black.
+*   The robot as its outline (a rectangle, from `robot.length` and
+    `robot.width`) with a line for its heading, and its trail in black. When
+    zoomed far out, the robot is a dot.
 *   The planned path and the goal (X) in blue.
 *   Exploration frontiers in purple: the frontier cells and a dot at the
     centre. Postponed frontiers are gray and abandoned ones amber. A maze exit
@@ -152,14 +154,28 @@ monitor.
 
 ### Surroundings
 
-A top-down lidar view around the robot, with the robot facing up. The dashed
-amber ring marks the warning clearance. Points turn amber when they are closer
-than the warning clearance and red at contact. Red ticks at the robot edge
-mark readings closer than the lidar can measure (12 cm from the center for the
-TurtleBot3 Burger lidar). The clearance in each direction appears at the
-edges. Scroll to change the range.
+A top-down lidar view around the robot, with the robot facing up and the
+chassis centre in the middle. The gray rectangle is the robot's outline and the
+dot is the lidar, which sits 3 cm behind the centre on the mecanum robot. The
+dashed amber outline marks the warning clearance. Points turn amber when they
+are closer than the warning clearance and red at contact. Red ticks at the robot
+edge mark readings closer than the lidar can measure (12 cm from the lidar).
+The clearance in each direction appears at the edges, and a line joins the
+robot edge to the nearest wall. Scroll to change the range.
 
-*Clearance* is the distance from the edge of the robot, not from its center.
+*Clearance* is the shortest distance from a lidar point to the robot's outline,
+not to its center or to the lidar. Because the robot is longer than it is wide
+and the lidar is off-centre, the same lidar range means a different clearance
+in front, at the sides and behind.
+
+The lidar cannot measure closer than 12 cm. Straight ahead that is still
+inside the robot, but straight to the side it means 4.5 cm of clearance, and
+straight behind 5 cm. A wall closer than that at the side gives red ticks
+there; the monitor then knows only that the clearance is below 4.5 cm, so it
+reports the robot as close to the wall, not as touching it. Beams at an angle
+still reach such a wall and give its real clearance. Red ticks count as
+contact only where the lidar is within the contact clearance of the robot edge
+at 12 cm, such as ahead.
 
 ### Motion
 
@@ -447,7 +463,7 @@ mean, and where to look next.
 | Event | Severity | Meaning | Look at |
 |-------|----------|---------|---------|
 | Likely collision: pushing into an obstacle | Error | The robot is told to drive, doesn't move, and a wall is right in front of it (or behind it when reversing). | The plan on the map, and the localization just before. |
-| Touching a wall | Error | The lidar shows less than 1.5 cm clearance, or readings closer than the lidar can measure. | Surroundings card; the plan on the map. |
+| Touching a wall | Error | The lidar shows less than 1.5 cm clearance, or readings closer than the lidar can measure in a direction where that means less than 1.5 cm (ahead, on the mecanum robot). | Surroundings card; the plan on the map. |
 | Close to a wall | Warning | Clearance below 5 cm. | Whether the plan runs along the wall. |
 | Wheels turn but the robot does not move | Warning | Odometry reports forward motion, but the wall ahead doesn't get closer. Odometry is wrong from here on. | Surroundings card; the robot is probably pressed against something. |
 | Not following the speed command | Warning | The robot moves at less than 30% of the commanded speed, with no wall right ahead. | Health card (slow simulation), Motion card. |
@@ -487,8 +503,11 @@ thresholds. To change them, do the following:
     ```
 
 2.  Edit the values in `~/my_monitor.yaml`. Each setting has a comment that
-    explains it. For a robot other than the TurtleBot3 Burger, set
-    `robot.radius` first; clearances depend on it.
+    explains it. For a robot other than the mecanum robot, set
+    `robot.length`, `robot.width` and `robot.lidar_offset` first; clearances
+    depend on them. An older settings file that gives only `robot.radius`
+    still works: the robot is then a circle of that radius centred on the
+    lidar.
 3.  Start the monitor with the file:
 
     ```bash
@@ -520,8 +539,12 @@ and only after it receives lidar data. Check that `/scan` and `/map` show
 **OK** in the Topics panel.
 
 **Many "Close to a wall" warnings although the robot looks fine.** The
-default `robot.radius` (0.105 m) fits the TurtleBot3 Burger. For a larger
-robot, increase it; see [Change thresholds](#change-thresholds).
+default footprint (`robot.length` 0.200 m, `robot.width` 0.150 m, lidar
+`robot.lidar_offset` [-0.030, 0.0] m) fits the mecanum robot. For another
+robot, change them; see [Change thresholds](#change-thresholds). If your
+settings file still has only `robot.radius` (0.105 m was the TurtleBot3
+Burger), the monitor treats the robot as round; replace it with the three
+values above.
 
 **The runs folder grows large.** Delete old runs in the run manager. Star the
 runs that you want to keep first, so that you don't delete them by mistake.

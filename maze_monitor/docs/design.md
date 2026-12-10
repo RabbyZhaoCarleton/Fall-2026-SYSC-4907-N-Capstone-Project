@@ -95,7 +95,7 @@ maze_monitor/
 │   ├── analysis/
 │   │   ├── analyzer.py    Routes messages to interpreters; runs detectors
 │   │   ├── interpreters.py  One interpreter per kind of data (see below)
-│   │   ├── geometry.py    Angles, quaternions, 2D poses
+│   │   ├── geometry.py    Angles, quaternions, 2D poses, robot footprint
 │   │   └── diagnosis.py   Builds the plain-language status from a snapshot
 │   └── gui/
 │       ├── main_window.py Window layout, modes, menus, shortcuts
@@ -246,8 +246,14 @@ Each detector uses evidence from more than one source where possible, because
 a single signal often misleads. The thresholds live in
 `config/monitor.yaml`.
 
-*   **Close to a wall:** the lidar clearance (range minus robot radius) is
-    below 5 cm. Below 1.5 cm, the monitor reports contact.
+*   **Close to a wall:** the lidar clearance is below 5 cm. Clearance is the
+    distance from a lidar point to the robot's footprint: each point is moved
+    from the lidar frame into the chassis frame by the lidar offset
+    (`robot.lidar_offset`), and its distance to the rectangle
+    `robot.length` x `robot.width` centred on the chassis is measured (negative
+    inside it). Sectors (front, left, back, right) and bearings are measured
+    from the chassis centre. A config with only `robot.radius` gives a round
+    footprint instead, as for the TurtleBot3 Burger. Below 1.5 cm, the monitor reports contact.
 *   **Blocked:** the robot is told to move at least 0.05 m/s, but for one
     second it moves at less than 30% of that speed. If the clearance in the
     direction of travel is also small, the monitor reports a likely collision.
@@ -417,11 +423,19 @@ The `maze_sim` package declares `maze_monitor` as a dependency, so
     card shows the real-time factor so that you can account for it.
 *   The timeline keeps the whole run in memory. A one-hour run with the default
     topics uses a few hundred megabytes.
-*   The lidar of the TurtleBot3 Burger cannot measure closer than 12 cm from
-    its center, and the robot radius is about 10.5 cm. Contact with a wall at
-    the side of the robot therefore often shows as missing lidar readings
-    rather than as a short distance. The clearance interpreter treats a sector
-    of missing readings next to a close wall as contact.
+*   The lidar cannot measure closer than 12 cm. On the mecanum robot it sits
+    3 cm behind the chassis centre: 13 cm from the front, 7.5 cm from each
+    side and 7 cm from the back. Straight to the side, a wall closer than
+    4.5 cm (5 cm straight behind) therefore gives missing readings rather than
+    a short distance; beams at an angle still reach it. A missing reading
+    tells only that the clearance in that direction is at most the clearance
+    of the point at 12 cm on that beam. The clearance interpreter uses that
+    upper bound for a sector with three or more missing readings next to a
+    close wall, and counts it as contact (clearance 0) only if the bound
+    itself is within the contact clearance, as straight ahead. The first
+    version counted every such sector as contact, which was right for the
+    TurtleBot3 Burger (lidar at the centre, 10.5 cm radius) but reported
+    contact for a wall 3 cm to the side of the mecanum robot.
 
 ## Testing
 

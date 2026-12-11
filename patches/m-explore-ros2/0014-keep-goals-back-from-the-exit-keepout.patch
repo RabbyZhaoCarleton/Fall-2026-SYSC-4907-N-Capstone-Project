@@ -1,0 +1,222 @@
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+index 1aa788e..748538d 100644
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -202,6 +202,8 @@ private:
+   // maze patch 0011: an exit is closed only once that cuts off no more mapped
+   // free space than this (m²), beyond the barrier itself.
+   double bar_max_cut_off_area_{0.01};
++  // maze patch 0014: keep frontier goals this far (m) from kept-out exit cells
++  double keepout_goal_clearance_{0.0};
+   std::set<std::size_t> deferred_exits_;  // reported as not closed yet
+   // maze patch 0012: exits kept out of Nav2's costmaps
+   bool exit_keepout_{false};
+diff --git a/explore/include/explore/frontier_search.h b/explore/include/explore/frontier_search.h
+index 9d2685f..4ae9d38 100644
+--- a/explore/include/explore/frontier_search.h
++++ b/explore/include/explore/frontier_search.h
+@@ -57,6 +57,19 @@ public:
+     goal_clearance_ = clearance;
+   }
+ 
++  /**
++   * @brief Keep frontier goals at least @p clearance (m) from these cells, if
++   * a cell that clear lies near the frontier (maze patch 0014): the cells Nav2
++   * is told to keep out of (maze exits). A robot parked right against them
++   * could not turn round without its corners sweeping into them. Replaces the
++   * previous set; empty or a clearance of 0: no such limit.
++   */
++  void setKeepout(const std::vector<geometry_msgs::msg::Point>& cells, double clearance)
++  {
++    keepout_points_ = cells;
++    keepout_clearance_ = clearance;
++  }
++
+   /**
+    * @brief Never cross these cells (maze patch 0010), for example the cells
+    * across a confirmed maze exit. Once any are set, the search covers only the
+@@ -150,6 +163,10 @@ private:
+   std::vector<geometry_msgs::msg::Point> barrier_points_;
+   bool has_start_{false};
+   geometry_msgs::msg::Point start_;  // position of the first search
++  // maze patch 0014
++  std::vector<geometry_msgs::msg::Point> keepout_points_;
++  double keepout_clearance_{0.0};
++  bool clearOfKeepout(unsigned int idx) const;
+ };
+ }  // namespace frontier_exploration
+ #endif
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+index c08a495..28ab06c 100644
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -88,6 +88,8 @@ Explore::Explore()
+   this->declare_parameter<float>("bar_max_cut_off_area", 0.01);
+   // maze patch 0012: publish probable and confirmed exits as a Nav2 keepout mask
+   this->declare_parameter<bool>("exit_keepout", false);
++  // maze patch 0014: keep frontier goals this far from the exit keepout
++  this->declare_parameter<float>("keepout_goal_clearance", 0.0);
+   this->declare_parameter<float>("frontier_match_radius", 0.3);
+   this->declare_parameter<int>("max_frontier_attempts", 3);
+   this->declare_parameter<int>("nav2_retries", 2);
+@@ -142,6 +144,7 @@ Explore::Explore()
+   this->get_parameter("bar_confirmed_exits", bar_confirmed_exits_);
+   this->get_parameter("bar_max_cut_off_area", bar_max_cut_off_area_);
+   this->get_parameter("exit_keepout", exit_keepout_);
++  this->get_parameter("keepout_goal_clearance", keepout_goal_clearance_);
+   this->get_parameter("frontier_match_radius", match_radius);
+   this->get_parameter("max_frontier_attempts", max_frontier_attempts_);
+   this->get_parameter("nav2_retries", nav2_retries_);
+@@ -1140,6 +1143,21 @@ void Explore::publishExitKeepout(const std::vector<Frontier>& frontiers)
+         }
+       }
+     }
++    // maze patch 0014: keep frontier goals back from the kept-out cells, so
++    // the robot is never parked where it can't turn round without its corners
++    // crossing them (run 2026-12-11_16-04-24: a goal against exit 1's keepout,
++    // and the U-turn after it failed both ways).
++    std::vector<geometry_msgs::msg::Point> kept_out;
++    for (unsigned int y = 0; y < size_y; ++y) {
++      for (unsigned int x = 0; x < size_x; ++x) {
++        if (mask.data[costmap->getIndex(x, y)] == 100) {
++          geometry_msgs::msg::Point p;
++          costmap->mapToWorld(x, y, p.x, p.y);
++          kept_out.push_back(p);
++        }
++      }
++    }
++    search_.setKeepout(kept_out, keepout_goal_clearance_);
+   }
+   if (mask_published_ && mask.data == published_mask_.data &&
+       mask.info.width == published_mask_.info.width &&
+diff --git a/explore/src/frontier_search.cpp b/explore/src/frontier_search.cpp
+index 6c812c9..9234103 100644
+--- a/explore/src/frontier_search.cpp
++++ b/explore/src/frontier_search.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <mutex>
++#include <optional>
+ #include <queue>
+ #include <unordered_set>
+ #include <utility>
+@@ -255,11 +256,19 @@ FrontierSearch::chooseGoal(const Frontier& frontier,
+       continue;  // not reachable from this side: try the next frontier cell
+     }
+     const unsigned int next_to_frontier = bfs.front().first;
++    // maze patch 0014: the nearest cell clear of walls is the fallback; the
++    // goal is the nearest one also clear of kept-out cells (maze exits).
++    std::optional<unsigned int> clear_of_walls;
+     while (!bfs.empty()) {
+       auto [idx, steps] = bfs.front();
+       bfs.pop();
+       if (clearOfWalls(idx, clearance)) {
+-        return world(idx);
++        if (clearOfKeepout(idx)) {
++          return world(idx);
++        }
++        if (!clear_of_walls) {
++          clear_of_walls = idx;
++        }
+       }
+       if (steps >= max_steps) {
+         continue;
+@@ -271,11 +280,30 @@ FrontierSearch::chooseGoal(const Frontier& frontier,
+       }
+     }
+     // nothing that clear nearby (a narrow gap): the free cell next to it
+-    return world(next_to_frontier);
++    return world(clear_of_walls.value_or(next_to_frontier));
+   }
+   return frontier.centroid;  // no reachable free cell next to it (not expected)
+ }
+ 
++bool FrontierSearch::clearOfKeepout(unsigned int idx) const
++{
++  if (keepout_clearance_ <= 0.0 || keepout_points_.empty()) {
++    return true;
++  }
++  unsigned int mx, my;
++  costmap_->indexToCells(idx, mx, my);
++  double wx, wy;
++  costmap_->mapToWorld(mx, my, wx, wy);
++  const double limit = keepout_clearance_ * keepout_clearance_;
++  for (const auto& p : keepout_points_) {
++    const double dx = p.x - wx, dy = p.y - wy;
++    if (dx * dx + dy * dy < limit) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ bool FrontierSearch::clearOfWalls(unsigned int idx, int radius) const
+ {
+   if (radius <= 0) {
+diff --git a/explore/test/test_explore.cpp b/explore/test/test_explore.cpp
+index 7af59b1..dbc76eb 100644
+--- a/explore/test/test_explore.cpp
++++ b/explore/test/test_explore.cpp
+@@ -789,3 +789,61 @@ int main(int argc, char** argv)
+   testing::InitGoogleTest(&argc, argv);
+   return RUN_ALL_TESTS();
+ }
++
++// maze patch 0014: goals keep back from kept-out cells (a maze exit's mask).
++namespace
++{
++std::vector<geometry_msgs::msg::Point> unknownCellsAround(
++    nav2_costmap_2d::Costmap2D& map, unsigned int x0, unsigned int x1,
++    unsigned int y0, unsigned int y1)
++{
++  std::vector<geometry_msgs::msg::Point> cells;
++  for (unsigned int x = x0; x <= x1; ++x) {
++    for (unsigned int y = y0; y <= y1; ++y) {
++      geometry_msgs::msg::Point p;
++      map.mapToWorld(x, y, p.x, p.y);
++      cells.push_back(p);
++    }
++  }
++  return cells;
++}
++}  // namespace
++
++TEST(FrontierSearch, goalKeepsBackFromKeptOutCells)
++{
++  // Exit-like keepout: the unknown cells x 20-22, y 15-24 (the whole frontier's
++  // middle) are kept out. Without the limit the goal is the free cell right
++  // next to the frontier, against the keepout.
++  auto map = searchMap(20);
++  auto search = searchOn(map);
++  const auto kept_out = unknownCellsAround(map, 20, 22, 15, 24);
++  search.setKeepout(kept_out, 0.2);
++  auto frontiers = search.searchFrom(point(0.5, 1.0));
++  ASSERT_EQ(frontiers.size(), 1u);
++  const auto& f = frontiers[0];
++  unsigned int gx, gy;
++  ASSERT_TRUE(map.worldToMap(f.goal.x, f.goal.y, gx, gy));
++  EXPECT_EQ(map.getCost(gx, gy), FREE_SPACE);
++  for (const auto& p : kept_out) {
++    EXPECT_GE(std::hypot(p.x - f.goal.x, p.y - f.goal.y), 0.2);
++  }
++  // and still near the frontier, within the exit checks' reach
++  EXPECT_LT(std::hypot(f.goal.x - f.centroid.x, f.goal.y - f.centroid.y), 0.5);
++}
++
++TEST(FrontierSearch, goalFallsBackWhenNothingNearbyIsClearOfTheKeepout)
++{
++  // A clearance larger than the search radius: no cell qualifies, and the goal
++  // is the one it would have been without the keepout.
++  auto map = searchMap(20);
++  auto plain = searchOn(map);
++  auto expected = plain.searchFrom(point(0.5, 1.0));
++  ASSERT_EQ(expected.size(), 1u);
++
++  auto search = searchOn(map);
++  search.setKeepout(unknownCellsAround(map, 20, 22, 0, 39), 1.0);
++  auto frontiers = search.searchFrom(point(0.5, 1.0));
++  ASSERT_EQ(frontiers.size(), 1u);
++  EXPECT_DOUBLE_EQ(frontiers[0].goal.x, expected[0].goal.x);
++  EXPECT_DOUBLE_EQ(frontiers[0].goal.y, expected[0].goal.y);
++}

@@ -64,6 +64,13 @@
     # at least 0.182 m from a wall cell's centre, clear of the global costmap's
     # robot_radius (0.18). (On the old 5 cm grid: 4 cells, 0.206 m.)
     goal_clearance: 0.18         # m; 0 = the free cell right next to the frontier
+    # Frontier goals also keep this far from the cells kept out of Nav2's
+    # costmaps at maze exits (exit_keepout; patch 0014), when such a cell lies
+    # within 0.5 m of the frontier. A goal against a keepout parked the robot
+    # where turning round would sweep its corners (0.16 m out) into it, so the
+    # next U-turn failed both ways (run 2026-12-11_16-04-24). 0.2 m back is
+    # still within exit_reach_distance. 0 turns this off.
+    keepout_goal_clearance: 0.2  # m
     # Once a maze exit is confirmed, the frontier search no longer crosses it,
     # so frontiers beyond it are ignored and the robot stays in the maze.
     # Outside, the lidar sees almost nothing and Hector lost track (95° off in

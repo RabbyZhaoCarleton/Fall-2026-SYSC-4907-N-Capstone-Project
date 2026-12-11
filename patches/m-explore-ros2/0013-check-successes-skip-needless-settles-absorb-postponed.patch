@@ -1,0 +1,263 @@
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -285,6 +285,9 @@ private:
+   // Nav2 failures in a row on the committed frontier. Brief problems (such as a
+   // late map->odom transform) make Nav2 fail at once, so it is retried first.
+   int nav2_failures_{0};
++  // Successes reported with the robot further than goal_reached_distance_ from
++  // the goal (a Nav2 preemption race, maze patch 0013); one resend is allowed.
++  int false_successes_{0};
+   rclcpp::TimerBase::SharedPtr retry_timer_;
+ 
+   double prev_distance_;
+@@ -312,6 +315,10 @@ private:
+   double commit_timeout_;
+   double exit_settle_time_;
+   double exit_reach_distance_;
++  double goal_reached_distance_;
++  // A reached frontier whose middle is further than this from the robot is
++  // not judged yet; the robot heads for its middle (maze patch 0013). 0: off.
++  double exit_centre_distance_;
+   // A frontier still within this distance (around walls) after the robot
+   // reached its goal is retried at once instead of postponed. 0 turns it off.
+   double retry_near_distance_;
+diff --git a/explore/include/explore/frontier_memory.h b/explore/include/explore/frontier_memory.h
+--- a/explore/include/explore/frontier_memory.h
++++ b/explore/include/explore/frontier_memory.h
+@@ -437,6 +437,39 @@ public:
+     track(index, point);
+   }
+ 
++  /**
++   * @brief Re-open the postponed entries, other than @p index, that now belong
++   * to @p frontier (one of @p all found in the same search).
++   *
++   * For the frontier the robot is heading for (entry @p index): once it has
++   * grown over a frontier given up on earlier, the robot is already on its way
++   * to that one too. Left postponed, that entry made state() report the
++   * frontier as postponed while the robot was still driving to it (run
++   * 2026-12-10_22-40-00, 723-731 s), and it would be passed over once reached.
++   * @return how many were re-opened
++   */
++  std::size_t absorbPostponed(std::size_t index,
++                              const frontier_exploration::Frontier& frontier,
++                              const std::vector<frontier_exploration::Frontier>& all)
++  {
++    std::size_t count = 0;
++    for (std::size_t i = 0; i < entries_.size(); ++i) {
++      if (i != index && entries_[i].state == State::POSTPONED &&
++          claims(frontier, all, i)) {
++        entries_[i].state = State::OPEN;
++        ++count;
++      }
++    }
++    return count;
++  }
++
++  /** @brief absorbPostponed() for a frontier that is the only one found. */
++  std::size_t absorbPostponed(std::size_t index,
++                              const frontier_exploration::Frontier& frontier)
++  {
++    return absorbPostponed(index, frontier, {frontier});
++  }
++
+   /** @brief Re-open every postponed frontier. @return how many were re-opened. */
+   std::size_t reopenPostponed()
+   {
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -80,6 +80,8 @@ Explore::Explore()
+   this->declare_parameter<float>("commit_timeout", 60.0);
+   this->declare_parameter<float>("exit_settle_time", 4.0);
+   this->declare_parameter<float>("exit_reach_distance", 0.4);
++  this->declare_parameter<float>("goal_reached_distance", 0.0);
++  this->declare_parameter<float>("exit_centre_distance", 0.0);
+   this->declare_parameter<float>("retry_near_distance", 1.0);
+   this->declare_parameter<float>("goal_clearance", 0.0);
+   this->declare_parameter<bool>("bar_confirmed_exits", false);
+@@ -134,6 +136,8 @@ Explore::Explore()
+   this->get_parameter("commit_timeout", commit_timeout_);
+   this->get_parameter("exit_settle_time", exit_settle_time_);
+   this->get_parameter("exit_reach_distance", exit_reach_distance_);
++  this->get_parameter("goal_reached_distance", goal_reached_distance_);
++  this->get_parameter("exit_centre_distance", exit_centre_distance_);
+   this->get_parameter("retry_near_distance", retry_near_distance_);
+   this->get_parameter("bar_confirmed_exits", bar_confirmed_exits_);
+   this->get_parameter("bar_max_cut_off_area", bar_max_cut_off_area_);
+@@ -427,6 +431,28 @@ void Explore::makePlan()
+       frontier = pick_open();
+     }
+   }
++  if (frontier == frontiers.end()) {
++    // Only probable exits waiting for the lidar are left, besides confirmed
++    // exits and abandoned frontiers. Stopping then ended run
++    // 2026-12-11_00-23-13 with most of the maze unexplored behind one that
++    // the lidar disproved 3 s later, as the robot drove off (maze patch 0013).
++    // Head for one again: on the way the lidar looks at it from new positions.
++    frontier = std::find_if(frontiers.begin(), frontiers.end(),
++                            [this, &frontiers](const Frontier& f) {
++                              if (!memory_.awaitsLidar(f, frontiers)) {
++                                return false;
++                              }
++                              std::size_t i = memory_.record(f, frontiers);
++                              return i < memory_.entries().size() &&
++                                     memory_.attempts(i) < max_frontier_attempts_;
++                            });
++    if (frontier != frontiers.end()) {
++      RCLCPP_INFO(logger_,
++                  "Only probable exits are left: heading for the one at (%.2f, "
++                  "%.2f) again, so the lidar sees it from more positions",
++                  frontier->centroid.x, frontier->centroid.y);
++    }
++  }
+   if (frontier == frontiers.end()) {
+     noFrontiersLeft("Only maze exits and abandoned frontiers are left", frontiers);
+     return;
+@@ -473,6 +499,15 @@ bool Explore::continueCommitment(
+     committed_where_ = current->centroid;
+     committed_target_ = current->goal;  // used when the goal is next sent
+     trackCommitted();
++    // It may have grown over a frontier given up on earlier (maze patch 0013).
++    std::size_t absorbed =
++        memory_.absorbPostponed(committed_entry_, *current, frontiers);
++    if (absorbed > 0) {
++      RCLCPP_INFO(logger_,
++                  "Frontier at (%.2f, %.2f) has grown over %zu postponed "
++                  "frontier(s); they are open again, as the robot is heading there",
++                  current->centroid.x, current->centroid.y, absorbed);
++    }
+     if (!settling_ &&
+         (leaveForExit(*current, frontiers) || watchForExit(*current, robot))) {
+       return false;
+@@ -483,10 +518,22 @@ bool Explore::continueCommitment(
+     // The robot reached the frontier. Give the map time to catch up, then a
+     // frontier that is still there has passed the nearby check, and is a maze
+     // exit if the lidar has confirmed it too.
+-    if (this->now() - settle_start_ <
+-        rclcpp::Duration::from_seconds(exit_settle_time_)) {
++    // The wait is for a frontier still beside the robot, which may be an exit.
++    // One already explored, or already moved on past the robot (the map grew
++    // as it arrived), is judged at once: waiting cannot change that, and it
++    // kept the robot standing for exit_settle_time after most goals (maze
++    // patch 0013; ~7 s of wall time at a real-time factor of 0.6).
++    bool moved_on = current && current->min_distance > exit_reach_distance_ &&
++                    FrontierMemory::distance(current->centroid, committed_goal_) >
++                        memory_.matchRadius();
++    if (current && !moved_on &&
++        this->now() - settle_start_ <
++            rclcpp::Duration::from_seconds(exit_settle_time_)) {
+       return true;
+     }
++    if (settle_timer_) {
++      settle_timer_->cancel();
++    }
+     settling_ = false;
+     committed_ = false;
+     if (current && current->min_distance > exit_reach_distance_ &&
+@@ -530,6 +577,32 @@ bool Explore::continueCommitment(
+                     "to judge it",
+                     current->min_distance);
+       postponeOrAbandon(why);
++    } else if (current && exit_centre_distance_ > 0.0 &&
++               FrontierMemory::distance(robot, current->centroid) >
++                   exit_centre_distance_) {
++      // The robot is beside one end of the frontier only: a long one, such as
++      // the edge of the lidar's shadow behind a wall end, which ran 1.0 m on
++      // into a corridor in run 2026-12-11_00-23-13 (maze patch 0013). It was
++      // judged still unexplored "after the robot reached it", made a probable
++      // exit, and exploration ended with most of the maze behind it. The robot
++      // is sent beside a frontier's middle, so beside a maze exit (at most a
++      // cell, 0.5 m, wide) its middle is close. Head for the middle instead.
++      double off = FrontierMemory::distance(robot, current->centroid);
++      if (memory_.attempts(committed_entry_) < max_frontier_attempts_) {
++        RCLCPP_INFO(logger_,
++                    "Frontier at (%.2f, %.2f) is still unexplored, but its middle "
++                    "is %.2f m from the robot: heading for its middle rather than "
++                    "judging it from its end",
++                    current->centroid.x, current->centroid.y, off);
++        commitTo(*current, frontiers);
++        return true;
++      }
++      char why[96];
++      std::snprintf(why, sizeof(why),
++                    "the robot got no nearer than %.2f m to its middle, too far "
++                    "to judge it",
++                    off);
++      postponeOrAbandon(why);
+     } else if (current) {
+       if (memory_.passNearbyCheck(committed_entry_, committed_where_) ==
+           State::EXIT) {
+@@ -1134,6 +1207,7 @@ void Explore::commitTo(const frontier_exploration::Frontier& frontier,
+   committed_target_ = frontier.goal;
+   committed_entry_ = memory_.recordAttempt(frontier, frontiers);
+   nav2_failures_ = 0;
++  false_successes_ = 0;
+   commit_start_ = this->now();
+   last_progress_ = commit_start_;
+   prev_distance_ = frontier.min_distance;
+@@ -1425,9 +1499,29 @@ void Explore::reachedGoal(const NavigationGoalHandle::WrappedResult& result,
+   switch (result.code) {
+     case rclcpp_action::ResultCode::SUCCEEDED:
+       RCLCPP_DEBUG(logger_, "Goal was successful");
++      if (committed_goal && goal_reached_distance_ > 0.0) {
++        // A goal sent just as the robot reached the one before can be reported
++        // as reached at once, without the robot moving: Nav2's tree finishes
++        // the old path and credits the new goal (maze patch 0013; run
++        // 2026-12-10_22-40-00, 550.5 s and 683.9 s, where the frontier was then
++        // postponed as "too far to judge"). A real success leaves the robot
++        // within the planner's and the goal checker's tolerances of the goal.
++        double off = FrontierMemory::distance(
++            costmap_client_.getRobotPose().position, sent_target_);
++        if (off > goal_reached_distance_ && ++false_successes_ <= 1) {
++          RCLCPP_WARN(logger_,
++                      "Nav2 reported the goal at (%.2f, %.2f) reached with the "
++                      "robot %.2f m from it; sending it again",
++                      sent_target_.x, sent_target_.y, off);
++          sendGoal(committed_target_);
++          return;
++        }
++      }
+       if (committed_goal) {
+-        // wait for the map, then decide if the frontier is explored or an exit
++        // wait for the map, then decide if the frontier is explored or an
++        // exit; makePlan() decides at once if there is nothing to wait for
+         startSettling();
++        makePlan();
+         return;
+       }
+       break;
+diff --git a/explore/test/test_explore.cpp b/explore/test/test_explore.cpp
+--- a/explore/test/test_explore.cpp
++++ b/explore/test/test_explore.cpp
+@@ -142,6 +142,29 @@ TEST(FrontierMemory, reopensOnlyPostponedFrontiers)
+             FrontierMemory::State::ABANDONED);
+ }
+ 
++TEST(FrontierMemory, headedForFrontierAbsorbsPostponedOnes)
++{
++  FrontierMemory memory(0.3);
++  // given up on earlier
++  auto postponed = memory.recordAttempt(frontier(0.0, 0.2, 0.0));
++  memory.set(postponed, FrontierMemory::State::POSTPONED, point(0.1, 0.0));
++  // a separate frontier further on, which the robot heads for
++  auto headed = memory.recordAttempt(frontier(0.5, 0.7, 0.0));
++  EXPECT_NE(headed, postponed);
++  auto abandoned = memory.recordAttempt(frontier(0.0, 0.2, 1.0));
++  memory.set(abandoned, FrontierMemory::State::ABANDONED, point(0.1, 1.0));
++  EXPECT_EQ(memory.absorbPostponed(headed, frontier(0.5, 0.7, 0.0)), 0u);
++
++  // The headed-for frontier grows over the postponed one: it reports postponed...
++  auto merged = frontier(0.0, 0.7, 0.0);
++  merged.centroid = point(0.55, 0.0);
++  EXPECT_EQ(memory.state(merged), FrontierMemory::State::POSTPONED);
++  // ...until it absorbs it. Abandoned frontiers elsewhere are left alone.
++  EXPECT_EQ(memory.absorbPostponed(headed, merged), 1u);
++  EXPECT_EQ(memory.state(merged), FrontierMemory::State::OPEN);
++  EXPECT_EQ(memory.state(frontier(0.0, 0.2, 1.0)), FrontierMemory::State::ABANDONED);
++}
++
+ TEST(FrontierMemory, exitWinsWhenFrontiersOverlap)
+ {
+   FrontierMemory memory(0.3);

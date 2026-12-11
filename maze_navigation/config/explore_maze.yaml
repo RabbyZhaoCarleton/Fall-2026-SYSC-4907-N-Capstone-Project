@@ -29,7 +29,24 @@
     # must pass both that and the lidar check below (patch 0008); the robot never
     # drives to it again. exit_settle_time lets the map catch up first.
     exit_reach_distance: 0.4     # m
+    # The wait is skipped when the frontier is already explored or has moved on
+    # past the robot as it arrived (patch 0013).
     exit_settle_time: 4.0        # s
+    # Nav2 can report a goal sent just as the robot reached the previous one as
+    # reached at once, without the robot moving (run 2026-12-10_22-40-00: twice,
+    # 0.46 m and 2.4 m from it). A success with the robot further than this from
+    # the goal is not believed, and the goal is sent again once (patch 0013).
+    # A real success ends within the planner's tolerance (0.2) plus the goal
+    # checker's (0.15) of it. 0 turns this off.
+    goal_reached_distance: 0.4   # m
+    # A frontier is only judged (exit or not) once the robot is this near its
+    # middle; until then it heads for the middle, as another attempt (patch
+    # 0013). The robot is sent beside a frontier's middle, and a maze exit is at
+    # most one cell (0.5 m) wide, so beside one its middle is close. In run
+    # 2026-12-11_00-23-13 the robot stood at one end of a 1.0 m shadow edge
+    # behind a wall end, 0.78 m from its middle; it was made a probable exit
+    # and exploration ended with most of the maze unexplored. 0 turns this off.
+    exit_centre_distance: 0.6    # m
     # Nav2 can reach its goal while the frontier, which shifts as the map grows,
     # is still further on. One still within this distance (around walls) is
     # retried at once, as another attempt, instead of postponed (patch 0009).
@@ -43,8 +60,9 @@
     # (nav2_maze.yaml allow_unknown). The goal is kept this far from walls if
     # such a cell lies within 0.5 m of the frontier, inside a 0.48 m wide
     # corridor. It is checked on /map with whole cells: no wall cell within
-    # 4 cells, so goals lie at least 0.206 m from a wall cell's centre, clear
-    # of the global costmap's robot_radius (0.18 lets paths reach 0.200 m).
+    # ceil(goal_clearance / resolution) cells, 6 on the 3 cm grid, so goals lie
+    # at least 0.182 m from a wall cell's centre, clear of the global costmap's
+    # robot_radius (0.18). (On the old 5 cm grid: 4 cells, 0.206 m.)
     goal_clearance: 0.18         # m; 0 = the free cell right next to the frontier
     # Once a maze exit is confirmed, the frontier search no longer crosses it,
     # so frontiers beyond it are ignored and the robot stays in the maze.

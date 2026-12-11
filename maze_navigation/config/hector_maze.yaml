@@ -34,7 +34,8 @@ hector_mapping:
     # base_footprint, wheel odometry fused with the IMU's yaw rate). With false
     # it started from its own last pose, as if the robot had not moved, and a
     # fast turn could leave the next scan too far off to match: about 23°
-    # between scans at max_vel_theta 2.0 rad/s and ~5 scans per sim second.
+    # between scans at 2.0 rad/s and ~5 scans per sim second (max_vel_theta
+    # is now 3.0, about 34°, though 1 rad/s^2 turns rarely get that fast).
     # Because map -> odom is stamped map_odom_future_date ahead, the
     # correction found at the scan's stamp can be the one from a scan earlier;
     # it differs from the latest only by one scan interval's SLAM/EKF

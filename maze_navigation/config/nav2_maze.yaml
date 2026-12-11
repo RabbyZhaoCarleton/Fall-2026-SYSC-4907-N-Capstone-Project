@@ -136,7 +136,7 @@ controller_server:
       # m along the path to aim at. 0.3 started the turn early at every corner,
       # aiming at a point already round the bend, and cut inside the path.
       forward_sampling_distance: 0.2
-      rotate_to_heading_angular_vel: 2.0  # rad/s; same as max_vel_theta
+      rotate_to_heading_angular_vel: 3.0  # rad/s; same as max_vel_theta
       max_angular_accel: 1.0              # rad/s^2; same slip limit as below
       simulate_ahead_time: 1.0
       # Once the robot is within xy_goal_tolerance, the shim turns it to the
@@ -149,18 +149,20 @@ controller_server:
       debug_trajectory_details: true
       min_vel_x: 0.0
       min_vel_y: 0.0
-      # 1.5x the earlier 0.15 m/s and 1.0 rad/s. DWB keeps trajectories within
-      # the pruned path, so it drives at most about forward_prune_distance /
-      # sim_time (0.3 / 1.2 = 0.25 m/s): keep that above max_vel_x.
-      max_vel_x: 0.225
+      # Was 0.15, then 0.225 m/s. DWB keeps trajectories within the pruned
+      # path, so it drives at most about forward_prune_distance / sim_time
+      # (0.4 / 0.8 = 0.5 m/s): keep that above max_vel_x. Replaying the
+      # 2026-12-11_09-48-31 stall, 0.4 / 0.95 still capped it at 0.34 m/s.
+      max_vel_x: 0.4
       max_vel_y: 0.0
-      # Was 1.5, then 1.875 rad/s. Keep rotate_to_heading_angular_vel and the
-      # behavior server's max_rotational_vel equal; the velocity smoother allows
-      # 2.5. Turning acceleration (acc_lim_theta) is unchanged: at 1 rad/s^2 the
-      # robot needs 2 s to reach this, so short turns stay slower.
-      max_vel_theta: 2.0
+      # Was 1.5, then 1.875, then 2.0 rad/s. Keep rotate_to_heading_angular_vel,
+      # the behavior server's max_rotational_vel and the velocity smoother's
+      # limit equal. Turning acceleration (acc_lim_theta) is unchanged: at
+      # 1 rad/s^2 the robot needs 3 s to reach this, so a 90° turn peaks at
+      # about 1.25 rad/s; only long turns get faster.
+      max_vel_theta: 3.0
       min_speed_xy: 0.0
-      max_speed_xy: 0.3
+      max_speed_xy: 0.4   # same as max_vel_x
       min_speed_theta: 0.0
       # Add high threshold velocity for turtlebot 3 issue.
       # https://github.com/ROBOTIS-GIT/turtlebot3_simulations/issues/75
@@ -177,14 +179,17 @@ controller_server:
       vx_samples: 20
       vy_samples: 0
       vtheta_samples: 40
-      # 1.2 (was 1.5) with forward_prune_distance 0.3 (was 0.4): DWB's
-      # trajectories stay within the pruned path, so the ratio caps its speed.
-      sim_time: 1.2
+      # 0.8 (was 1.5, then 1.2) with forward_prune_distance 0.4: DWB's
+      # trajectories stay within the pruned path, so the ratio caps its speed
+      # (see max_vel_x). At 0.4 m/s it still looks 0.32 m ahead.
+      sim_time: 0.8
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.5
       xy_goal_tolerance: 0.15   # keep equal to goal_checker.xy_goal_tolerance
-      trans_stopped_velocity: 0.25
+      # Above max_vel_x, so DWB's RotateToGoal always counts the robot as
+      # stopped, as it did at 0.225 m/s. The shim turns to the goal heading.
+      trans_stopped_velocity: 0.45
       # How far along the path DWB looks for its local goal. In the small maze
       # a whole detour can fit inside the default range, which makes the local
       # goal the frontier itself, possibly just behind a wall; the goal critics
@@ -198,9 +203,12 @@ controller_server:
       # the robot.
       # Also where the goal critics aim (the local goal is the end of the pruned
       # path). At 0.5 that point was round the next corner and the robot took a
-      # shorter line than the path; 0.3 keeps it on the corner it is turning.
-      # 0.3 since 2026-12-11 (was 0.4); see sim_time for the speed it allows.
-      forward_prune_distance: 0.3
+      # shorter line than the path.
+      # 0.3 for part of 2026-12-11 stalled DWB at junctions: the local goal
+      # was so close that driving into the corridor (higher BaseObstacle
+      # cost) scored worse than standing still (run 2026-12-11_09-48-31,
+      # 7 of 15 failed goals). Back to 0.4; see sim_time for the speed it allows.
+      forward_prune_distance: 0.4
       short_circuit_trajectory_evaluation: true
       stateful: true
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
@@ -504,7 +512,7 @@ behavior_server:
     robot_base_frame: base_link
     transform_timeout: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 2.0      # same as FollowPath max_vel_theta
+    max_rotational_vel: 3.0      # same as FollowPath max_vel_theta
     min_rotational_vel: 0.4
     rotational_acc_lim: 1.0      # avoid wheel slip; see FollowPath acc_lim_theta
     enable_stamped_cmd_vel: true
@@ -618,8 +626,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.5, 0.0, 2.5]
-    min_velocity: [-0.5, 0.0, -2.5]
+    # Linear 0.5 leaves room above FollowPath max_vel_x (0.4); angular is
+    # FollowPath max_vel_theta.
+    max_velocity: [0.5, 0.0, 3.0]
+    min_velocity: [-0.5, 0.0, -3.0]
     deadband_velocity: [0.0, 0.0, 0.0]
     velocity_timeout: 1.0
     # Turning limit avoids wheel slip; see FollowPath acc_lim_theta.

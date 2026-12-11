@@ -1,0 +1,30 @@
+# 5 m x 5 m maze (10 x 10 cells of 0.5 m) with one exit.
+#
+# Exit: gap in the right wall, eighth row (x = 5.0, y -3.5 to -4.0).
+# Every cell is connected (a perfect maze from a seeded DFS, seed 3), so the
+# exit is reachable from the default spawn in the top-left cell (0.25, -0.25);
+# the shortest route there is 46 cells long.
+#
+# Cells are 0.5 m. Origin is the top-left corner; y points up, so rows go down.
+# Generate the world with:  scripts/make_maze.py layouts/maze_5m.txt
++--+--+--+--+--+--+--+--+--+--+
+|        |     |              |
++--+--+  +  +  +  +--+  +--+--+
+|        |  |     |  |        |
++  +--+--+  +--+--+  +--+--+  +
+|     |  |        |        |  |
++--+  +  +--+--+  +--+  +--+  +
+|  |  |              |     |  |
++  +  +  +--+--+--+  +--+  +  +
+|     |     |     |     |  |  |
++  +--+--+--+  +  +--+  +  +  +
+|     |        |     |     |  |
++--+  +  +--+--+--+  +--+  +  +
+|     |     |     |  |  |  |  |
++  +--+--+  +  +  +  +  +  +  +
+|  |        |  |     |     |   
++  +--+  +--+  +--+--+  +--+  +
+|        |     |        |     |
++--+--+--+  +--+--+--+--+  +  +
+|                          |  |
++--+--+--+--+--+--+--+--+--+--+

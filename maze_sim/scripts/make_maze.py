@@ -39,10 +39,10 @@ HEADER = """<?xml version="1.0"?>
       <static>true</static>
       <link name="link">
         <collision name="collision">
-          <geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+          <geometry><plane><normal>0 0 1</normal><size>PLANE PLANE</size></plane></geometry>
         </collision>
         <visual name="visual">
-          <geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+          <geometry><plane><normal>0 0 1</normal><size>PLANE PLANE</size></plane></geometry>
         </visual>
       </link>
     </model>
@@ -86,7 +86,11 @@ def build(maze):
                     y = -(row * CELL + CELL / 2)
                     walls.append((x, y, THICK, CELL + THICK))
     body = "".join(wall(f"wall_{n}", *w) for n, w in enumerate(walls))
-    return HEADER + body + FOOTER
+    # The plane is centred on the origin (the maze's top-left corner). Keep the
+    # original 10 m square, growing it so it reaches 2 m past the far corner.
+    extent = max(max(abs(x) + sx / 2, abs(y) + sy / 2) for x, y, sx, sy in walls)
+    plane = max(10, 2 * round(extent + 2))
+    return HEADER.replace("PLANE", str(plane)) + body + FOOTER
 
 if __name__ == "__main__":
     import argparse

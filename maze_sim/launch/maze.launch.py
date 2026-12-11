@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import subprocess
@@ -14,6 +15,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from nav2_common.launch import RewrittenYaml
 import xacro
+import yaml
 
 
 def start_gazebo_server(context):
@@ -80,6 +82,40 @@ def is_true(value):
     return value.strip().lower() in ('true', '1', 'yes')
 
 
+# Grid cell size (map_resolution): set on every grid from one launch argument.
+# Hector's map keeps the area its params file gives it (map_size x
+# map_resolution there), so its cell count changes with the cell size.
+MIN_RESOLUTION, MAX_RESOLUTION = 0.01, 0.1   # m; outside this, refuse to start
+
+
+def map_resolution(context):
+    """The map_resolution launch argument, in metres, checked."""
+    text = LaunchConfiguration('map_resolution').perform(context)
+    try:
+        res = float(text)
+    except ValueError:
+        raise RuntimeError(f'map_resolution must be a number of metres, not {text!r}')
+    if not MIN_RESOLUTION <= res <= MAX_RESOLUTION:
+        raise RuntimeError(f'map_resolution must be between {MIN_RESOLUTION} and '
+                           f'{MAX_RESOLUTION} m, not {res}')
+    return res
+
+
+def hector_grid(params_file, res):
+    """Hector's map_resolution and map_size for cells of `res` metres.
+
+    The map covers the same area as in params_file. Each multi-resolution level
+    halves the cell count, so map_size is rounded up to a multiple of
+    2 ** (levels - 1).
+    """
+    with open(params_file) as f:
+        p = yaml.safe_load(f)['hector_mapping']['ros__parameters']
+    extent = p['map_size'] * p['map_resolution']
+    step = 2 ** (int(p.get('map_multi_res_levels', 3)) - 1)
+    size = int(math.ceil(extent / res / step - 1e-9)) * step
+    return {'map_resolution': res, 'map_size': size}, size * res
+
+
 # Seconds after launch. Nav2 takes about 7 s to activate, so explore_lite starts
 # well after it is ready.
 NAV2_START_DELAY = 5.0
@@ -100,7 +136,9 @@ def start_nav_and_explore(context):
     if nav or explore:
         if not os.path.isfile(nav_params):
             raise RuntimeError(f'Nav2 params file not found: {nav_params}')
-        rewrites = {}
+        res = map_resolution(context)
+        rewrites = {f'{costmap}.{costmap}.ros__parameters.resolution': str(res)
+                    for costmap in ('global_costmap', 'local_costmap')}
         if is_true(LaunchConfiguration('recovery').perform(context)):
             actions += start_recovery(context, explore, use_sim_time)
             # collision_recovery sits between Nav2 and the motors: Nav2's last
@@ -115,7 +153,7 @@ def start_nav_and_explore(context):
             rewrites['planner_server.ros__parameters.GridBased.allow_unknown'] = 'false'
             for costmap in ('global_costmap', 'local_costmap'):
                 rewrites[f'{costmap}.{costmap}.ros__parameters.exit_keepout.enabled'] = 'false'
-        if rewrites:
+        if rewrites:  # always: the costmaps' resolution
             nav_params = RewrittenYaml(
                 source_file=nav_params,
                 param_rewrites=rewrites,
@@ -266,7 +304,8 @@ def spawn_robot(context):
     return actions
 
 
-MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'slam_backend', 'rviz',
+MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'slam_backend',
+                  'map_resolution', 'rviz',
                   'gui', 'nav', 'explore', 'shutdown_when_done', 'ekf', 'slam_params',
                   'hector_params', 'nav_params', 'explore_params', 'ekf_params',
                   'recovery', 'recovery_params')
@@ -322,6 +361,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'slam', default_value='true',
             description='Start SLAM (the backend chosen by slam_backend)'),
+        DeclareLaunchArgument(
+            'map_resolution', default_value='0.03',
+            description='Grid cell size (m) for SLAM\'s map (Hector or slam_toolbox) '
+                        'and both Nav2 costmaps; overrides their params files. '
+                        f'{MIN_RESOLUTION}-{MAX_RESOLUTION} m. explore_lite and '
+                        'collision_recovery follow the map.'),
         DeclareLaunchArgument(
             'slam_backend', default_value='slam_toolbox',
             choices=['slam_toolbox', 'hector'],
@@ -411,9 +456,15 @@ def generate_launch_description():
         if not is_true(slam.perform(context)):
             return []
         backend = LaunchConfiguration('slam_backend').perform(context)
+        res = map_resolution(context)
         if backend == 'slam_toolbox':
+            slam_params = RewrittenYaml(
+                source_file=os.path.abspath(os.path.expanduser(
+                    LaunchConfiguration('slam_params').perform(context))),
+                param_rewrites={'slam_toolbox.ros__parameters.resolution': str(res)},
+                convert_types=True).perform(context)
             return [
-                LogInfo(msg='SLAM: slam_toolbox with '
+                LogInfo(msg=f'SLAM: slam_toolbox, {res:g} m cells, with '
                             + LaunchConfiguration('slam_params').perform(context)),
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(
@@ -421,20 +472,24 @@ def generate_launch_description():
                     ),
                     launch_arguments={
                         'use_sim_time': use_sim_time,
-                        'slam_params_file': LaunchConfiguration('slam_params'),
+                        'slam_params_file': slam_params,
                     }.items(),
                 ),
             ]
         if backend == 'hector':
-            hector_params = LaunchConfiguration('hector_params').perform(context)
+            hector_params = os.path.abspath(os.path.expanduser(
+                LaunchConfiguration('hector_params').perform(context)))
+            grid, extent = hector_grid(hector_params, res)
             return [
-                LogInfo(msg=f'SLAM: Hector (hector_mapping) with {hector_params}'),
+                LogInfo(msg=f'SLAM: Hector (hector_mapping), {res:g} m cells '
+                            f'({grid["map_size"]} x {grid["map_size"]}, {extent:.1f} m), '
+                            f'with {hector_params}'),
                 Node(
                     package='hector_mapping',
                     executable='hector_mapping_node',
                     name='hector_mapping',
                     output='screen',
-                    parameters=[hector_params, {'use_sim_time': use_sim_time}],
+                    parameters=[hector_params, {'use_sim_time': use_sim_time, **grid}],
                 ),
             ]
         raise RuntimeError(

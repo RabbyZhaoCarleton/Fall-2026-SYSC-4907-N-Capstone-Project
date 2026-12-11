@@ -35,7 +35,7 @@ slam_toolbox:
     throttle_scans: 1
     transform_publish_period: 0.02
     map_update_interval: 2.0          # maze: 5.0; refresh the map faster for exploration
-    resolution: 0.05
+    resolution: 0.05  # maze.launch.py replaces it with its map_resolution argument
     restamp_tf: false
     min_laser_range: 0.0
     max_laser_range: 3.5              # maze: 20.0; the TurtleBot3 LDS reaches 3.5 m

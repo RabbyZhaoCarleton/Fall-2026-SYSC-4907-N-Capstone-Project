@@ -241,7 +241,7 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.03   # same as hector_maze.yaml map_resolution (was 0.05)
+      resolution: 0.03   # maze.launch.py sets it from its map_resolution argument
       # The mecanum robot (maze_description): 0.200 m long (the plate) and
       # 0.230 m wide (the wheels' outer faces), centred on base_link, plus 1 cm.
       # DWB checks its trajectories with this outline.
@@ -356,8 +356,8 @@ global_costmap:
       # and after two failures in a row maze_recovery's collision_recovery
       # backs the robot up along its path history (Nav2's own back-off is gone).
       robot_radius: 0.18
-      # Set by the static layer from SLAM's map anyway: keep it equal to
-      # hector_maze.yaml map_resolution (was 0.05).
+      # Set by the static layer from SLAM's map anyway; maze.launch.py sets it
+      # from its map_resolution argument too.
       resolution: 0.03
       track_unknown_space: true
       # Only SLAM's map (static_layer), no live lidar layers. The map is built

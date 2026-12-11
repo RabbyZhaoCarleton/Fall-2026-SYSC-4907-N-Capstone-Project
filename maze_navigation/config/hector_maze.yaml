@@ -43,11 +43,13 @@ hector_mapping:
 
     # Map size and resolution. 448 cells x 0.03 m = 13.4 m square, centred on the
     # start pose: enough for maze_5m started in a corner (5 m plus the exit).
+    # maze.launch.py replaces map_resolution with its map_resolution argument
+    # (default 0.03) and scales map_size to keep this 13.4 m; the values here
+    # set the area, and apply when hector_mapping is started some other way.
     # 0.03 (was 0.05, 256 cells): Hector draws each 2 cm wall about two cells
     # thick, so 5 cm cells made walls ~10 cm thick and left a lane only 1-2
     # cells wide between the global costmap's inflated zones (run
-    # 2026-12-10_22-40-00); 3 cm cells should make them ~6 cm. Keep the Nav2
-    # costmaps' resolution the same.
+    # 2026-12-10_22-40-00); 3 cm cells should make them ~6 cm.
     map_resolution: 0.03              # maze: 0.025
     map_size: 448                     # maze: 1024
     map_start_x: 0.5

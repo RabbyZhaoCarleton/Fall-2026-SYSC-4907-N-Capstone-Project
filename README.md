@@ -85,6 +85,8 @@ ros2 launch maze_sim maze.launch.py [argument:=value ...]
 | `world` | `maze_sim/worlds/maze.sdf` | World file to load (see below) |
 | `x_pose`, `y_pose` | `0.25`, `-0.25` | Robot start position (m) |
 
+`map_resolution:=0.03` sets the grid cell size, in metres, of SLAM's map (Hector or slam_toolbox) and of both Nav2 costmaps, overriding their parameter files; Hector's map keeps the area set in `hector_maze.yaml`. explore_lite and collision_recovery take the cell size from the map.
+
 `--show-args` lists every argument, including the parameter-file overrides: `slam_params` (slam_toolbox), `hector_params` (Hector), `nav_params`, `explore_params` and `ekf_params`, each defaulting to the matching file in `maze_navigation/config/`, and `recovery_params` (`maze_recovery/config/recovery.yaml`).
 
 **SLAM backends.** `slam_toolbox` (the default) uses odometry as the starting guess for scan matching and closes loops. `hector` (`hector_mapping`, configured in `maze_navigation/config/hector_maze.yaml`) matches each scan against the map built so far, with no odometry and no loop closure. That makes it a useful check that mapping doesn't depend on the wheels, but it can lose track on fast turns. Both publish `/map` and `map -> odom`, so Nav2 and explore_lite work the same with either.

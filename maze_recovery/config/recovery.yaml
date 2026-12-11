@@ -78,6 +78,22 @@ collision_recovery:
     stuck_max_repeats: 3
     stuck_repeat_radius: 0.15       # m
 
+    # A stuck recovery on START_OCCUPIED (205) next to a wall end pads it: one
+    # obstacle cell corner_pad_offset out from it on the robot's side (2 cells
+    # straight out, 1 diagonally, on the 3 cm map), marked through
+    # ~/virtual_walls (corner_pad.py). Otherwise the map, the goal and so the
+    # next plan are unchanged, and the robot cut the same corner again: three
+    # times at one wall end in run 2026-12-10_22-40-00. A pad is placed only
+    # at a wall end or the outside of a corner, within corner_pad_search of
+    # the robot's centre, and only if, on the map inflated by
+    # corner_pad_inflation (keep it equal to the global costmap's
+    # robot_radius), it cuts off no open cells within corner_pad_window.
+    corner_pad: true
+    corner_pad_search: 0.25         # m
+    corner_pad_offset: 0.05         # m out from the wall end, in whole map cells
+    corner_pad_inflation: 0.18      # m
+    corner_pad_window: 0.6          # m
+
     # ------------------------------------------- back from beyond a maze exit
     # Nav2 plans through unknown space, and explore_lite keeps every probable
     # and confirmed maze exit out of its costmaps (exit_keepout), so no path

@@ -123,7 +123,13 @@ controller_server:
       # place: DWB thought it had arrived and turned to the goal yaw, the shim
       # thought it hadn't and turned back to the path (run 2026-12-03_23-02-42).
       xy_goal_tolerance: 0.15
-      yaw_goal_tolerance: 0.25
+      # Any heading (just above pi): a goal is reached on position alone. The
+      # goal heading is the path's last grid step (Smac
+      # use_final_approach_orientation), a 45° multiple that changes with every
+      # replan; at 0.25 the shim stopped and turned 22-51° to it at 15 of 28
+      # goals (run 2026-12-11_10-45-48). explore_lite's goals have no real
+      # heading, and the return-to-origin goal's was already overridden.
+      yaw_goal_tolerance: 3.15
     FollowPath:
       # The rotation shim turns the robot in place to face the path whenever
       # the path heads well away from where the robot points (such as a U-turn

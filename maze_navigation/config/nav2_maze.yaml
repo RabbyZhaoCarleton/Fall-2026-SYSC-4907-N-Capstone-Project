@@ -168,8 +168,9 @@ controller_server:
       min_vel_y: 0.0
       # Was 0.15, then 0.225 m/s. DWB keeps trajectories within the pruned
       # path, so it drives at most about forward_prune_distance / sim_time
-      # (0.4 / 0.8 = 0.5 m/s): keep that above max_vel_x. Replaying the
-      # 2026-12-11_09-48-31 stall, 0.4 / 0.95 still capped it at 0.34 m/s.
+      # (0.4 / 1.2 = 0.33 m/s, below this: sim_time was raised to stop a
+      # stall, see there). Replaying the 2026-12-11_09-48-31 stall, 0.4 / 0.95
+      # capped it at 0.34 m/s.
       max_vel_x: 0.4
       max_vel_y: 0.0
       # Was 1.5, then 1.875, then 2.0 rad/s. Keep rotate_to_heading_angular_vel,
@@ -196,10 +197,18 @@ controller_server:
       vx_samples: 20
       vy_samples: 0
       vtheta_samples: 40
-      # 0.8 (was 1.5, then 1.2) with forward_prune_distance 0.4: DWB's
-      # trajectories stay within the pruned path, so the ratio caps its speed
-      # (see max_vel_x). At 0.4 m/s it still looks 0.32 m ahead.
-      sim_time: 0.8
+      # Was 1.5, then 1.2, then 0.8, now 1.2 again. DWB's trajectories stay
+      # within the pruned path, so forward_prune_distance / sim_time caps its
+      # speed (see max_vel_x). At 0.8 DWB stalled beside a wall end (run
+      # 2026-12-11_16-23-15, 63-89 s, 5 cm cells): a forward arc ended on a
+      # costlier cell (BaseObstacle +0.85) and gained less than that in
+      # progress, so standing still won (8.050 vs 8.125) and small turns all
+      # tied: v = 0 with +-0.04 rad/s twitches until the progress checker
+      # aborted. Replaying that stall into controller_server: 0.8 stalls, 1.0
+      # stalls on some cycles, 1.2 drives on at 0.13-0.17 m/s. Raising the goal
+      # critics instead (24) also worked there, but cut corners onto wall ends
+      # before (see GoalAlign below).
+      sim_time: 1.2
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.5

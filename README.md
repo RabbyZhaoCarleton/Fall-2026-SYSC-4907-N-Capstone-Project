@@ -91,7 +91,7 @@ ros2 launch maze_sim maze.launch.py [argument:=value ...]
 
 **SLAM backends.** `slam_toolbox` (the default) uses odometry as the starting guess for scan matching and closes loops. `hector` (`hector_mapping`, configured in `maze_navigation/config/hector_maze.yaml`) matches each scan against the map built so far, with no odometry and no loop closure. That makes it a useful check that mapping doesn't depend on the wheels, but it can lose track on fast turns. Both publish `/map` and `map -> odom`, so Nav2 and explore_lite work the same with either.
 
-**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits), `maze_big.sdf` (3 m square, 3 exits) and `maze_big_low_wall.sdf` (the same maze with a wall too low for the lidar, for testing collision recovery). For example, to explore the big maze with Hector and no RViz:
+**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits), `maze_big.sdf` (3 m square, 3 exits) and `maze_big_low_wall.sdf` (the same maze with a wall too low for the lidar, for testing collision recovery). `loop_closure_twins_5m.sdf` (5 m square, 3 exits) has three walled 4 x 4-cell blocks with identical walls inside, to show slam_toolbox closing a loop in the wrong block; run it with `slam_params:=$(ros2 pkg prefix maze_navigation)/share/maze_navigation/config/slam_maze_false_loop_demo.yaml`, which restores the loop-closure search window from before commit e769d32 (demo only). Its layout and a picture are in `maze_sim/layouts/`. For example, to explore the big maze with Hector and no RViz:
 
 ```bash
 ros2 launch maze_sim maze.launch.py world:=$(ros2 pkg prefix maze_sim)/share/maze_sim/worlds/maze_big.sdf \

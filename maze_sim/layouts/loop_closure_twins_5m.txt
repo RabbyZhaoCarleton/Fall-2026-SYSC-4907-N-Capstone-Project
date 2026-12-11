@@ -1,0 +1,48 @@
+# 5 m x 5 m maze (10 x 10 cells of 0.5 m) with three exits and three
+# identical blocks, to show slam_toolbox closing a loop in the wrong place.
+#
+# Look-alike blocks: three enclosed 4 x 4-cell blocks with the same walls
+# inside, each entered through one doorway in the middle of its bottom side.
+#   A: x 0.0-2.0, y  0.0 to -2.0  (holds the spawn, top-left cell)
+#   B: x 3.0-5.0, y  0.0 to -2.0  (A moved 3.0 m right)
+#   C: x 0.0-2.0, y -2.5 to -4.5  (A moved 2.5 m down)
+# From inside a block the lidar sees only that block's walls, so a scan taken
+# in B or C matches the scans already mapped in A, 2.5-3.0 m away. Both shifts
+# are within loop_search_maximum_distance (3.0 m) and inside the old 8 m loop
+# search window (loop_search_space_dimension 8.0, before commit e769d32), so the
+# old settings can close a loop that snaps the robot into the wrong block.
+# A 2-D lidar check of the walls: from every cell of the top three rows of a
+# block, 97-100% of beams read the same in A, B and C; the doorway row,
+# which sees out, 87-100%.
+#
+# Exits:
+#   1: gap in the left wall, fifth row (x = 0.0, y -2.0 to -2.5)
+#   2: gap in the right wall, seventh row (x = 5.0, y -3.0 to -3.5)
+#   3: gap in the bottom wall, sixth column (x 2.5-3.0, y = -5.0)
+# Every cell is connected (one 4 x 4 perfect maze from a seeded DFS, seed 3,
+# copied into each block; the other 52 cells a seeded DFS, seed 1). Shortest
+# routes from the default spawn (0.25, -0.25): 17, 38 and 29 cells.
+#
+# Cells are 0.5 m. Origin is the top-left corner; y points up, so rows go down.
+# Generate the world with:  scripts/make_maze.py layouts/loop_closure_twins_5m.txt
++--+--+--+--+--+--+--+--+--+--+
+|  |        |     |  |        |
++  +  +--+  +  +  +  +  +--+  +
+|  |     |  |  |  |  |     |  |
++  +--+  +  +  +--+  +--+  +  +
+|        |  |     |        |  |
++--+--+--+  +--+  +--+--+--+  +
+|           |     |           |
++--+--+  +--+  +  +--+--+  +--+
+               |     |        |
++--+--+--+--+--+--+  +  +--+  +
+|  |        |        |     |  |
++  +  +--+  +  +--+--+--+  +  +
+|  |     |  |  |           |   
++  +--+  +  +  +  +--+--+--+  +
+|        |  |  |  |        |  |
++--+--+--+  +  +--+  +--+  +  +
+|           |     |  |  |     |
++--+--+  +--+--+  +  +  +--+  +
+|                    |        |
++--+--+--+--+--+  +--+--+--+--+

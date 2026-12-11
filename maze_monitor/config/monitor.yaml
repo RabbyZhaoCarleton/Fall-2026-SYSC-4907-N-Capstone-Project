@@ -24,6 +24,7 @@ record:
     - /marker                 # DWB trajectory markers, about 1 MB per message
     - .*/voxel_grid
     - .*costmap/.*_layer.*    # individual costmap layers; the combined costmap is kept
+    - /clock_gz               # the simulator's every-step clock; /clock is its throttled copy
   # Maximum recording rate per topic, in messages per second.
   max_rate_hz:
     /clock: 10.0

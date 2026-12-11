@@ -16,7 +16,7 @@ DEFAULTS = {
             '/parameter_events', '/rosout_agg', r'.*/bond', r'.*/transition_event',
             r'.*image.*', r'.*/camera/.*', r'.*points.*', r'.*costmap_raw.*',
             r'.*costmap_updates', r'.*_action/cancel_goal.*', '/evaluation', '/marker',
-            r'.*/voxel_grid', r'.*costmap/.*_layer.*',
+            r'.*/voxel_grid', r'.*costmap/.*_layer.*', '/clock_gz',
         ],
         'max_rate_hz': {'/clock': 10.0, '/joint_states': 10.0, '/imu': 100.0,
                         '/ground_truth/poses': 20.0},

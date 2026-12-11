@@ -84,6 +84,8 @@ ros2 launch maze_sim maze.launch.py [argument:=value ...]
 | `ekf` | `true` | Fuse wheel odometry with the IMU gyro in an EKF; `false` uses wheel odometry alone |
 | `world` | `maze_sim/worlds/maze.sdf` | World file to load (see below) |
 | `x_pose`, `y_pose` | `0.25`, `-0.25` | Robot start position (m) |
+| `real_time_factor` | `1.0` | Run the simulation up to this many times faster than real time (0.1-10). A ceiling only: a busy machine runs slower, so check the real-time factor the monitor shows. `gui:=false rviz:=false` leave more CPU for it |
+| `clock_rate` | `250` | Publish `/clock` at most this many times per simulated second (100-1000; `0` = every 1 ms physics step, as Gazebo does). Every node on simulation time handles each tick |
 
 `map_resolution:=0.03` sets the grid cell size, in metres, of SLAM's map (Hector or slam_toolbox) and of both Nav2 costmaps, overriding their parameter files; Hector's map keeps the area set in `hector_maze.yaml`. explore_lite and collision_recovery take the cell size from the map.
 

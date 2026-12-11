@@ -38,7 +38,10 @@ flowchart LR
 ```
 
 The GUI also has a **Demo** mode. A simulated robot inside the page explores a
-random 3 m × 3 m maze, finds 3 exits, and delivers 6 objects. It produces the
+random maze, finds 3 exits, and delivers 6 objects. The **Maze** switch in the
+demo bar picks the size: 3 m × 3 m (6 × 6 cells of 0.5 m) or 5 m × 5 m
+(10 × 10 cells, the physical maze's size from proposal 2.3.6). Changing it
+starts a new maze, and the choice is remembered. It produces the
 *same* messages as the real system, so every tab can be shown without ROS
 (for example, in a presentation).
 
@@ -81,7 +84,7 @@ When the page is served by `gcs_web_server`, it starts in **Live** mode and
 connects to `ws://<same host>:9090`. You can change the URL in the bar under
 the header. The page remembers it.
 
-URL options: `?source=demo|live`, `?mode=dev`, `?tab=wheels`, `?url=ws://192.168.4.1:9090`.
+URL options: `?source=demo|live`, `?mode=dev`, `?tab=wheels`, `?url=ws://192.168.4.1:9090`, `?maze=3|5` (demo maze size in metres).
 
 ## 3. The screen
 
@@ -293,7 +296,8 @@ the same `ingest` path, the demo also tests the views.
 * `pytest test/`: 30 kinematics tests (inverse ↔ forward round trip, wheel
   patterns for forward / strafe / turn).
 * Demo mode in headless Chromium: all tabs in both modes and both themes, a
-  full mission (explore → 3 exits → 6 deliveries), E-STOP, hold/resume,
+  full mission (explore → 3 exits → 6 deliveries) in both the 3 m and 5 m
+  mazes (the 5 m run took about 24 simulated minutes), E-STOP, hold/resume,
   manual drive with keys, simulated bump → collision detected, and no console
   errors.
 * Live through rosbridge on ROS 2 Jazzy: `maze_planning`'s

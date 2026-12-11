@@ -1,8 +1,9 @@
 // =============================================================================
 // demo_sim.js – a simulated robot for Demo mode (no ROS needed)
 //
-// It plays a whole mission in a random 3 m x 3 m maze (6 x 6 cells of 0.5 m,
-// like layouts/three_exits_3m.txt) and produces the SAME messages the real
+// It plays a whole mission in a random maze, either 3 m x 3 m (6 x 6 cells of
+// 0.5 m, like layouts/three_exits_3m.txt) or 5 m x 5 m (10 x 10 cells, the
+// size of the physical maze in proposal 2.3.6), and produces the SAME messages the real
 // system publishes, in rosbridge's JSON format, through Store.ingest():
 //
 //   /map (OccupancyGrid built by ray-casting the LiDAR, like SLAM would),
@@ -27,8 +28,9 @@
 
 import { bodyToWheels, wheelsToBody, WHEEL_KEYS } from './kinematics.js';
 
-const N = 6;            // cells per side
-const CELL = 0.5;       // m
+const CELL = 0.5;       // m, cell (corridor grid) size
+let N = 6;              // cells per side, set by boot() from the chosen maze size:
+                        // 3 m -> 6 x 6 cells, 5 m -> 10 x 10 cells (proposal 2.3.6)
 const RES = 0.05;       // map resolution (m/cell), as slam_toolbox (proposal 2.3.1)
 const MARGIN = 0.5;     // m of map around the maze
 const ROBOT_R = 0.12;   // m, collision radius
@@ -58,6 +60,7 @@ export class DemoSim {
     this.cfg = cfg;
     this.store = store;
     this.speed = 3;
+    this.sizeM = 3;          // maze side in metres: 3 or 5 (the "Maze" switch in the demo bar)
     this.timer = null;
   }
 
@@ -65,6 +68,7 @@ export class DemoSim {
   /** Build a new maze and start simulating (Demo mode on / "New maze"). */
   boot(seed = (Math.random() * 1e9) | 0) {
     this.halt();
+    N = Math.round(this.sizeM / CELL);
     this.store.reset();
     this.store.s.conn = { ...this.store.s.conn, source: 'demo', status: 'connected', detail: 'simulated', url: 'demo', clockOffset: 0, rttMs: 4 };
     this.r = rng(seed);
@@ -79,7 +83,7 @@ export class DemoSim {
     this.waitUntil = 0;
     this.accum = { pub: 0, scan: 0, map: 0, slow: 0, cam: 0 };
     this.bumpRequested = false;
-    this._log(20, 'demo', `Demo maze ready (seed ${seed}). Mission starts automatically.`);
+    this._log(20, 'demo', `Demo ${this.sizeM} m x ${this.sizeM} m maze ready (${N} x ${N} cells, seed ${seed}). Mission starts automatically.`);
     this._publishStatic();
     let last = performance.now();
     this.timer = setInterval(() => {
@@ -203,8 +207,10 @@ export class DemoSim {
     this.acc = { ax: 0, ay: 0 };
     this.spike = 0;
     this.battery = 12.45;
-    this.route = []; this.routeIdx = 0;
-    this.objects = [];
+    this.route = []; this.routeIdx = 0; this.onArrive = null;
+    this.waitThen = null; this.waitUntil = 0;
+    this.visited = new Set();       // cells driven through (cleared for every new maze)
+    this.objects = []; this.camObject = null; this.planId = 0;
   }
 
   // ================================================================ main loop

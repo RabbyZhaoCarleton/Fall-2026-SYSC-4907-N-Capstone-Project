@@ -8,7 +8,7 @@
 //   views/*       -> one object per tab: mount() once, render() 10x per second
 //
 // Only the visible tab is redrawn, so hidden tabs cost nothing.
-// URL options: ?source=demo|live  ?mode=dev  ?tab=wheels  ?url=ws://host:9090
+// URL options: ?source=demo|live  ?mode=dev  ?tab=wheels  ?url=ws://host:9090  ?maze=3|5
 // =============================================================================
 
 import { loadConfig } from './config.js';
@@ -38,6 +38,7 @@ class App {
     this.store = new Store(this.cfg);
     this.ros = new RosLink(this.cfg, this.store);
     this.sim = new DemoSim(this.cfg, this.store);
+    this.sim.sizeM = [3, 5].includes(+params.get('maze')) ? +params.get('maze') : (+saved('maze', 3) === 5 ? 5 : 3);
     this.controls = new Controls(this);
     this.store.on('toast', (t) => this.toast(t.level, t.text));
 
@@ -75,7 +76,14 @@ class App {
     $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) this.showTab(b.dataset.tab); });
     $('#connectBtn').addEventListener('click', () => { save('url', $('#rosUrl').value); this.ros.connect($('#rosUrl').value.trim()); });
     $('#simSpeedSeg').addEventListener('click', (e) => { if (e.target.dataset.speed) { this.sim.speed = +e.target.dataset.speed; this._markSpeed(); } });
-    $('#newMazeBtn').addEventListener('click', () => { this.sim.boot(); this.toast('good', 'New random maze'); });
+    $('#newMazeBtn').addEventListener('click', () => { this.sim.boot(); this.toast('good', `New random ${this.sim.sizeM} m × ${this.sim.sizeM} m maze`); });
+    // Maze size (demo only): 3 m = 6 x 6 cells, 5 m = 10 x 10 cells. Changing it starts a new maze.
+    $('#mazeSizeSeg').addEventListener('click', (e) => {
+      const m = +e.target.dataset.size;
+      if (!m || m === this.sim.sizeM) return;
+      this.sim.sizeM = m; save('maze', m); this._markMazeSize();
+      if (this.source === 'demo') { this.sim.boot(); this.toast('good', `New random ${m} m × ${m} m maze`); }
+    });
     $('#bumpBtn').addEventListener('click', () => this.sim.bump());
     window.addEventListener('keydown', (e) => {
       if (isTyping(e.target)) return;
@@ -84,6 +92,7 @@ class App {
       if (n >= 1 && n <= 9) { const tabs = [...document.querySelectorAll('#tabs [data-tab]')].filter((b) => b.offsetParent); if (tabs[n - 1]) this.showTab(tabs[n - 1].dataset.tab); }
     });
   }
+  _markMazeSize() { document.querySelectorAll('#mazeSizeSeg button').forEach((b) => b.classList.toggle('on', +b.dataset.size === this.sim.sizeM)); }
   _markSpeed() { document.querySelectorAll('#simSpeedSeg button').forEach((b) => b.classList.toggle('on', +b.dataset.speed === this.sim.speed)); }
 
   setSource(src) {
@@ -95,6 +104,7 @@ class App {
       this.ros.disconnect();
       this.sim.boot();
       this._markSpeed();
+      this._markMazeSize();
     } else {
       this.sim.halt();
       this.store.reset();

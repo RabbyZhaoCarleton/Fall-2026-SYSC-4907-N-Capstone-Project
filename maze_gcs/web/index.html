@@ -61,7 +61,11 @@
 <!-- ===================================================================== demo controls -->
 <div class="banner demo" id="demoBanner" hidden>
   <span class="tag">DEMO</span>
-  <span>Simulated robot in a random 3 m × 3 m maze — no ROS needed.</span>
+  <span>Simulated robot in a random maze — no ROS needed.</span>
+  <span class="label">Maze</span>
+  <div class="seg small" id="mazeSizeSeg" title="Size of the simulated maze (cells are 0.5 m)">
+    <button data-size="3">3 m × 3 m</button><button data-size="5">5 m × 5 m</button>
+  </div>
   <span class="label">Speed</span>
   <div class="seg small" id="simSpeedSeg">
     <button data-speed="1">1×</button><button data-speed="3">3×</button>

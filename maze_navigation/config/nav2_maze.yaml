@@ -241,7 +241,7 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.05
+      resolution: 0.03   # same as hector_maze.yaml map_resolution (was 0.05)
       # The mecanum robot (maze_description): 0.200 m long (the plate) and
       # 0.230 m wide (the wheels' outer faces), centred on base_link, plus 1 cm.
       # DWB checks its trajectories with this outline.
@@ -339,7 +339,9 @@ global_costmap:
       transform_tolerance: 0.5
       # The hard minimum distance between a planned path and a wall: Smac
       # treats every cell within this of an occupied cell as blocked. On the
-      # 5 cm grid only steps matter: 0.15 let paths pass 0.158 m from a wall
+      # 3 cm grid (since 2026-12-11) paths can come to 0.182 m of a wall cell's
+      # centre; the numbers below are from the old 5 cm grid, where only steps
+      # mattered: 0.15 let paths pass 0.158 m from a wall
       # cell's centre, 0.16-0.18 all give 0.200 m, 0.19-0.20 give 0.206 m,
       # and from 0.21 the finished maze splits apart (0.48 m corridors).
       # 0.18 (was 0.15) leaves a lane mostly 2 cells wide down each corridor.
@@ -354,13 +356,15 @@ global_costmap:
       # and after two failures in a row maze_recovery's collision_recovery
       # backs the robot up along its path history (Nav2's own back-off is gone).
       robot_radius: 0.18
-      resolution: 0.05
+      # Set by the static layer from SLAM's map anyway: keep it equal to
+      # hector_maze.yaml map_resolution (was 0.05).
+      resolution: 0.03
       track_unknown_space: true
       # Only SLAM's map (static_layer), no live lidar layers. The map is built
       # from the same lidar, and the live scans land a cell off Hector's map in
       # places: in run 2026-12-09_23-48-40 they added about 110 wall cells
       # beside the map's walls. Each was inflated to robot_radius and closed the
-      # one-cell lane left between Hector's 10 cm thick walls, so the planner
+      # one-cell lane left between Hector's 10 cm thick walls (5 cm grid), so the planner
       # found no path (208) within 0.06 s, 20 times, even back to the start.
       # The local costmap keeps the live layers for avoiding obstacles.
       plugins: ["static_layer", "recovery_layer", "inflation_layer"]
@@ -463,7 +467,7 @@ planner_server:
       # turned the robot in place to face map east at every goal, 70-90° off
       # its approach (run 2026-12-04_12-48-43).
       use_final_approach_orientation: true
-      downsample_costmap: false     # keep the 5 cm cells: corridors are only 10 cells wide
+      downsample_costmap: false     # keep the 3 cm cells: corridors are only ~16 cells wide
       downsampling_factor: 1
       max_iterations: 1000000
       max_on_approach_iterations: 1000

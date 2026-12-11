@@ -115,9 +115,10 @@ info "rosdep database updated"
 step "Third-party source repositories (capstone.repos)"
 cd "$SRC_DIR"
 vcs import --input "$REPO_NAME/capstone.repos" .
-# Of navigation2 we only build dwb_core (patched below); the rest of Nav2 comes from apt.
-# Leaving only that package checked out keeps colcon and rosdep away from the others.
-git -C navigation2 sparse-checkout set nav2_dwb_controller/dwb_core
+# Of navigation2 we only build dwb_core and the rotation shim (both patched below);
+# the rest of Nav2 comes from apt. Leaving only those packages checked out keeps
+# colcon and rosdep away from the others.
+git -C navigation2 sparse-checkout set nav2_dwb_controller/dwb_core nav2_rotation_shim_controller
 
 # Apply our local changes to the third-party sources (patches/<repo>/*.patch).
 # Each repo's patches are a stack, applied in name order, and a later patch may
@@ -188,12 +189,13 @@ set +u
 source /opt/ros/jazzy/setup.bash
 set -u
 if [ "$MODE" = sim ]; then
-  # turtlebot3_gazebo and dwb_core are built from the pinned sources in capstone.repos;
-  # both are also installed from apt.
-  colcon build --symlink-install --allow-overriding turtlebot3_gazebo dwb_core \
+  # turtlebot3_gazebo, dwb_core and nav2_rotation_shim_controller are built from the
+  # pinned sources in capstone.repos; all three are also installed from apt.
+  colcon build --symlink-install \
+    --allow-overriding turtlebot3_gazebo dwb_core nav2_rotation_shim_controller \
     --packages-up-to maze_sim maze_description maze_navigation maze_bringup
 else
-  colcon build --symlink-install --allow-overriding dwb_core \
+  colcon build --symlink-install --allow-overriding dwb_core nav2_rotation_shim_controller \
     --packages-up-to maze_description maze_navigation maze_bringup
 fi
 

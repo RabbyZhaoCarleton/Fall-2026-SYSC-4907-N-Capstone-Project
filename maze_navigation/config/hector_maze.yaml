@@ -1,9 +1,10 @@
 # Hector SLAM (hector_mapping) parameters for the grid maze.
 #
-# Hector matches every scan against the map it has built so far. It uses no
-# odometry for that and does not close loops. It publishes /map and map -> odom.
+# Hector matches every scan against the map it has built so far, starting from
+# the EKF pose in TF (use_tf_pose_start_estimate). It does not close loops. It
+# publishes /map and map -> odom.
 # The EKF (or wheel odometry) still publishes odom -> base_footprint, which
-# Hector looks up only to work out map -> odom.
+# Hector looks up for that start estimate and to work out map -> odom.
 #
 # Changes from hector_mapping's defaults are marked "maze:".
 
@@ -28,16 +29,34 @@ hector_mapping:
     map_odom_future_date: 0.2         # s; upstream: 0
     pub_map_scanmatch_transform: false  # maze: true; an extra map -> scanmatcher_frame nobody uses
     use_tf_scan_transformation: true  # use the base_footprint -> base_scan offset
-    use_tf_pose_start_estimate: false # the robot starts at the map origin
+    # Start each scan match from map -> base_footprint in TF: Hector's last
+    # correction (map -> odom) plus the EKF's motion since (odom ->
+    # base_footprint, wheel odometry fused with the IMU's yaw rate). With false
+    # it started from its own last pose, as if the robot had not moved, and a
+    # fast turn could leave the next scan too far off to match: about 23°
+    # between scans at 2.0 rad/s and ~5 scans per sim second (max_vel_theta
+    # is now 3.0, about 34°, though 1 rad/s^2 turns rarely get that fast).
+    # Because map -> odom is stamped map_odom_future_date ahead, the
+    # correction found at the scan's stamp can be the one from a scan earlier;
+    # it differs from the latest only by one scan interval's SLAM/EKF
+    # disagreement. If the lookup fails, Hector uses its last pose.
+    use_tf_pose_start_estimate: true  # maze: false
 
-    # Map size and resolution. 256 cells x 0.05 m = 12.8 m square, centred on the
-    # start pose: enough for maze_big (3 m) and larger mazes started in a corner.
-    map_resolution: 0.05              # maze: 0.025; same as the Nav2 costmaps
-    map_size: 256                     # maze: 1024
+    # Map size and resolution. 448 cells x 0.03 m = 13.4 m square, centred on the
+    # start pose: enough for maze_5m started in a corner (5 m plus the exit).
+    # maze.launch.py replaces map_resolution with its map_resolution argument
+    # (default 0.03) and scales map_size to keep this 13.4 m; the values here
+    # set the area, and apply when hector_mapping is started some other way.
+    # 0.03 (was 0.05, 256 cells): Hector draws each 2 cm wall about two cells
+    # thick, so 5 cm cells made walls ~10 cm thick and left a lane only 1-2
+    # cells wide between the global costmap's inflated zones (run
+    # 2026-12-10_22-40-00); 3 cm cells should make them ~6 cm.
+    map_resolution: 0.03              # maze: 0.025
+    map_size: 448                     # maze: 1024
     map_start_x: 0.5
     map_start_y: 0.5
-    map_multi_res_levels: 2           # maze: 3; a third level (0.2 m) is coarser
-                                      # than half a 0.5 m cell
+    map_multi_res_levels: 2           # maze: 3; levels are 0.03 and 0.06 m. A third
+                                      # (0.12 m) would still be under half a 0.5 m cell.
 
     # Occupancy update
     update_factor_free: 0.4

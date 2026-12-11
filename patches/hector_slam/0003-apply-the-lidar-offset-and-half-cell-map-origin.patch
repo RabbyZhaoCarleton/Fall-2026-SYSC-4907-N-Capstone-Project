@@ -1,0 +1,82 @@
+diff --git a/hector_mapping/src/HectorMappingRos.cpp b/hector_mapping/src/HectorMappingRos.cpp
+--- a/hector_mapping/src/HectorMappingRos.cpp
++++ b/hector_mapping/src/HectorMappingRos.cpp
+@@ -341,8 +341,9 @@ void HectorMappingRos::scanCallback(const sensor_msgs::msg::LaserScan::SharedPtr
+     // Convert the laser scan to point cloud
+     // TODO: Check laser_geometry ROS2 API
+     // projector_.projectLaser(*scan, laser_point_cloud_, 30.0);
+-    // For now, skip point cloud conversion and use direct scan conversion
+-    this->rosLaserScanToDataContainer(*scan, laserScanContainer, slamProcessor->getScaleToMap());
++    // For now, skip point cloud conversion and use direct scan conversion,
++    // moved into the base frame with laser_transform (maze patch 0003)
++    this->rosLaserScanToDataContainer(*scan, laser_transform, laserScanContainer, slamProcessor->getScaleToMap());
+ 
+     // Publish the point cloud if there are any subscribers (disabled for now)
+     // if (scan_point_cloud_publisher_->get_subscription_count() > 0)
+@@ -627,6 +628,35 @@ void HectorMappingRos::rosLaserScanToDataContainer(const sensor_msgs::msg::Laser
+   }
+ }
+ 
++void HectorMappingRos::rosLaserScanToDataContainer(const sensor_msgs::msg::LaserScan& scan, const geometry_msgs::msg::TransformStamped& laserTransform, hectorslam::DataContainer& dataContainer, float scaleToMap)
++{
++  size_t size = scan.ranges.size();
++
++  float angle = scan.angle_min;
++
++  dataContainer.clear();
++
++  tf2::Transform transform;
++  tf2::fromMsg(laserTransform.transform, transform);
++  tf2::Vector3 laserPos = transform.getOrigin();
++  dataContainer.setOrigo(Eigen::Vector2f(laserPos.x(), laserPos.y()) * scaleToMap);
++
++  float maxRangeForContainer = scan.range_max - 0.1f;
++
++  for (size_t i = 0; i < size; ++i)
++  {
++    float dist = scan.ranges[i];
++
++    if ( (dist > scan.range_min) && (dist < maxRangeForContainer))
++    {
++      tf2::Vector3 pointPosBaseFrame(transform * tf2::Vector3(cos(angle) * dist, sin(angle) * dist, 0.0));
++      dataContainer.add(Eigen::Vector2f(pointPosBaseFrame.x(), pointPosBaseFrame.y()) * scaleToMap);
++    }
++
++    angle += scan.angle_increment;
++  }
++}
++
+ void HectorMappingRos::rosPointCloudToDataContainer(const sensor_msgs::msg::PointCloud& pointCloud, const geometry_msgs::msg::TransformStamped& laserTransform, hectorslam::DataContainer& dataContainer, float scaleToMap)
+ {
+   size_t size = pointCloud.points.size();
+@@ -667,7 +697,12 @@ void HectorMappingRos::rosPointCloudToDataContainer(const sensor_msgs::msg::Poin
+ void HectorMappingRos::setServiceGetMapData(nav_msgs::srv::GetMap::Response& map_, const hectorslam::GridMap& gridMap)
+ {
+   Eigen::Vector2f mapOrigin (gridMap.getWorldCoords(Eigen::Vector2f::Zero()));
+-  mapOrigin.array() -= gridMap.getCellLength()/1000*0.5f;
++  // Hector rounds map coordinates to the nearest integer, so cell (i, j) is
++  // centred on map coordinates (i, j) and the grid's corner is half a cell
++  // below. The ROS 2 port divided this by 1000 (cell length was already in
++  // metres), which shifted the published map half a cell up and to the left of
++  // the robot's poses (maze patch 0003).
++  mapOrigin.array() -= gridMap.getCellLength()*0.5f;
+ 
+   map_.map.info.origin.position.x = mapOrigin.x();
+   map_.map.info.origin.position.y = mapOrigin.y();
+diff --git a/hector_mapping/src/HectorMappingRos.h b/hector_mapping/src/HectorMappingRos.h
+--- a/hector_mapping/src/HectorMappingRos.h
++++ b/hector_mapping/src/HectorMappingRos.h
+@@ -99,6 +99,13 @@ public:
+   void publishMap(MapPublisherContainer& map_, const hectorslam::GridMap& gridMap, rclcpp::Time timestamp, MapLockerInterface* mapMutex = 0);
+ 
+   void rosLaserScanToDataContainer(const sensor_msgs::msg::LaserScan& scan, hectorslam::DataContainer& dataContainer, float scaleToMap);
++  /**
++   * The scan's points in the base frame, starting from the lidar's position in
++   * it (maze patch 0003). The ROS 2 port looked laserTransform up but never
++   * applied it, so the map was drawn as if the lidar sat at the base frame's
++   * origin: 3 cm forward on the mecanum robot, whose lidar is mounted 3 cm back.
++   */
++  void rosLaserScanToDataContainer(const sensor_msgs::msg::LaserScan& scan, const geometry_msgs::msg::TransformStamped& laserTransform, hectorslam::DataContainer& dataContainer, float scaleToMap);
+   void rosPointCloudToDataContainer(const sensor_msgs::msg::PointCloud& pointCloud, const geometry_msgs::msg::TransformStamped& laserTransform, hectorslam::DataContainer& dataContainer, float scaleToMap);
+ 
+   void setServiceGetMapData(nav_msgs::srv::GetMap::Response& map_, const hectorslam::GridMap& gridMap);

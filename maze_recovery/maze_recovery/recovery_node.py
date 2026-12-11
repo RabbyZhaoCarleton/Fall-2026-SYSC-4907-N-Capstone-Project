@@ -21,7 +21,10 @@ can drive into it. This node:
    costmaps of stale marks, and resumes exploring.
 
 It does the same, without the virtual wall, when the robot is stuck: Nav2 has
-failed stuck_failures goals in a row for reasons on the robot's side.
+failed stuck_failures goals in a row for reasons on the robot's side. If the
+last failure was START_OCCUPIED (205) beside a wall end, it pads that wall end
+with one obstacle cell instead (corner_pad.py), so the next plan rounds it
+wider rather than repeating the plan that led there.
 
 And when the robot has left the maze: once explore_lite has found a maze exit
 (probable or confirmed; its exit keepout mask marks one), being on unmapped
@@ -57,6 +60,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from maze_recovery.backtrack import (FollowerParams, PathFollower, PathHistory,
                                      cell_centre, distance_along, is_centred,
                                      near_cell_centre, obstacle_ahead, wall_distances)
+from maze_recovery.corner_pad import PadParams, corner_pad, pad_centre
 from maze_recovery.detection import (CollisionDetector, DetectorParams, StallDetector,
                                      StallParams)
 from maze_recovery.goals import ABORTED, GoalFailureCounter
@@ -66,6 +70,8 @@ from maze_recovery.virtual_walls import (GridParams, contact_point, segment_poin
 
 MONITORING, STOPPING, BACKING_UP, CENTRING, RESUMING = (
     'MONITORING', 'STOPPING', 'BACKING_UP', 'CENTRING', 'RESUMING')
+# NavigateToPose error code: the planner found the robot's own cell blocked
+START_OCCUPIED = 205
 
 
 def _yaw(q):
@@ -132,6 +138,14 @@ class CollisionRecovery(Node):
         stuck_ignored = list(d('stuck_ignored_error_codes', [204, 206, 208]).value)
         self.stuck_max_repeats = d('stuck_max_repeats', 3).value
         self.stuck_repeat_radius = d('stuck_repeat_radius', 0.15).value
+        # pad the wall end after a stuck recovery on START_OCCUPIED (205)
+        self.pad_enabled = d('corner_pad', True).value
+        self.pad_params = PadParams(
+            search=d('corner_pad_search', 0.25).value,
+            offset=d('corner_pad_offset', 0.05).value,
+            inflation=d('corner_pad_inflation', 0.18).value,
+            window=d('corner_pad_window', 0.6).value,
+        )
         # stopping and backing up
         self.stop_time = d('stop_time', 0.5).value
         self.min_backup = d('min_backup_distance', 0.15).value
@@ -194,6 +208,9 @@ class CollisionRecovery(Node):
         self.lidar_tf = None           # (tx, ty, yaw) of the scan frame in the base frame
         self.imu_rot = {}              # frame -> quaternion into the base frame
         self.walls = []                # [((x1, y1), (x2, y2))]
+        self.pads = []                 # [(x, y)] corner pads, map frame
+        self.pad_cells = set()         # their cells in the map grid
+        self.last_failure_code = None  # error code of the goal that made it stuck
         self.collisions = []           # [(x, y)]
         self.follower = None
         self.backup_travel = 0.0
@@ -239,9 +256,10 @@ class CollisionRecovery(Node):
         self.clear_clients = [self.create_client(ClearEntireCostmap, srv) for srv in clear_services]
 
         self.create_subscription(TwistStamped, cmd_in, self.on_cmd, 10)
-        if self.return_enabled:
+        if self.return_enabled or self.pad_enabled:
             # volatile: matches the map publisher whatever its durability
             self.create_subscription(OccupancyGrid, map_topic, self.on_map, 1)
+        if self.return_enabled:
             mask_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.create_subscription(OccupancyGrid, exit_mask_topic, self.on_exit_mask,
                                      mask_qos)
@@ -447,6 +465,7 @@ class CollisionRecovery(Node):
                             f'{pose[1]:.2f}) and recovering did not help (last {why}). Not '
                             'trying again until the robot has moved away from there.')
                     return
+            self.last_failure_code = code
             self.trigger('stuck', f'Nav2 failed {self.stuck_limit} goals in a row (last {why})',
                          collision=False)
 
@@ -515,8 +534,9 @@ class CollisionRecovery(Node):
                                    'along the path history to the nearest mapped ground.')
         else:
             where = f' at ({pose[0]:.2f}, {pose[1]:.2f})' if pose is not None else ''
+            note = self.pad_corner(pose)
             self.get_logger().warn(f'Stuck{where}: {detail}. Stopping and backing up along '
-                                   'the path history.')
+                                   f'the path history{note}.')
         self.write_log(cause, detail, pose, cx, cy, speed, wall)
         self.publish_walls()
         self.publish_markers()
@@ -541,6 +561,21 @@ class CollisionRecovery(Node):
         self.follower = PathFollower(path, reverse=reverse, params=self.follower_params)
         self.backup_travel = 0.0
         self.last_backup_pose = pose
+
+    def pad_corner(self, pose):
+        """After START_OCCUPIED (205) beside a wall end, pad it; returns a log note."""
+        code, self.last_failure_code = self.last_failure_code, None
+        if not self.pad_enabled or code != START_OCCUPIED or pose is None:
+            return ''
+        if self.map is None:
+            return '; no map yet, so the wall end is not padded'
+        cell, why = corner_pad(self.map, pose[0], pose[1], self.pad_params, self.pad_cells)
+        if cell is None:
+            return f'; wall end not padded: {why}'
+        x, y = pad_centre(self.map, cell)
+        self.pad_cells.add(cell)
+        self.pads.append((x, y))
+        return f'; padding the wall end at ({x:.2f}, {y:.2f}) so the next plan rounds it wider'
 
     def control_step(self):
         pose = self.lookup_pose()
@@ -741,6 +776,7 @@ class CollisionRecovery(Node):
         header = Header(frame_id=self.map_frame, stamp=self.get_clock().now().to_msg())
         pts = [(x, y, self.wall_height) for seg in self.walls
                for x, y in segment_points(seg, self.wall_spacing)]
+        pts += [(x, y, self.wall_height) for x, y in self.pads]
         self.walls_pub.publish(point_cloud2.create_cloud_xyz32(header, pts))
 
     def publish_markers(self):
@@ -759,7 +795,14 @@ class CollisionRecovery(Node):
         hits.color = ColorRGBA(r=1.0, g=0.6, b=0.0, a=0.9)
         hits.pose.orientation.w = 1.0
         hits.points = [Point(x=x, y=y, z=0.05) for x, y in self.collisions]
-        self.markers_pub.publish(MarkerArray(markers=[walls, hits]))
+        pads = Marker(type=Marker.CUBE_LIST, action=Marker.ADD, ns='corner_pads', id=2)
+        pads.header.frame_id, pads.header.stamp = self.map_frame, stamp
+        pads.scale.x = pads.scale.y = self.map.resolution if self.map else 0.05
+        pads.scale.z = 0.02
+        pads.color = ColorRGBA(r=1.0, g=0.1, b=0.1, a=0.9)
+        pads.pose.orientation.w = 1.0
+        pads.points = [Point(x=x, y=y, z=self.wall_height) for x, y in self.pads]
+        self.markers_pub.publish(MarkerArray(markers=[walls, hits, pads]))
 
     def publish_slow(self):
         self.publish_walls()

@@ -123,7 +123,13 @@ controller_server:
       # place: DWB thought it had arrived and turned to the goal yaw, the shim
       # thought it hadn't and turned back to the path (run 2026-12-03_23-02-42).
       xy_goal_tolerance: 0.15
-      yaw_goal_tolerance: 0.25
+      # Any heading (just above pi): a goal is reached on position alone. The
+      # goal heading is the path's last grid step (Smac
+      # use_final_approach_orientation), a 45° multiple that changes with every
+      # replan; at 0.25 the shim stopped and turned 22-51° to it at 15 of 28
+      # goals (run 2026-12-11_10-45-48). explore_lite's goals have no real
+      # heading, and the return-to-origin goal's was already overridden.
+      yaw_goal_tolerance: 3.15
     FollowPath:
       # The rotation shim turns the robot in place to face the path whenever
       # the path heads well away from where the robot points (such as a U-turn
@@ -136,7 +142,7 @@ controller_server:
       # m along the path to aim at. 0.3 started the turn early at every corner,
       # aiming at a point already round the bend, and cut inside the path.
       forward_sampling_distance: 0.2
-      rotate_to_heading_angular_vel: 1.5  # rad/s; same as max_vel_theta
+      rotate_to_heading_angular_vel: 3.0  # rad/s; same as max_vel_theta
       max_angular_accel: 1.0              # rad/s^2; same slip limit as below
       simulate_ahead_time: 1.0
       # Once the robot is within xy_goal_tolerance, the shim turns it to the
@@ -145,18 +151,36 @@ controller_server:
       # toward the path whenever that was >45° off; the robot swung between the
       # two for 27 s until the progress checker aborted (run 2026-11-27_08-19-55).
       rotate_to_goal_heading: true
+      # Outline checked for collisions while turning in place (patch 0002): the
+      # robot's body (0.200 x 0.230 m, see the costmap footprint below) plus
+      # 0.5 cm, instead of the costmap footprint's 1 cm. A turn has no tracking
+      # error to pad for, and in a 0.5 m corridor the costmap footprint's corners
+      # (0.167 m out) reach a lethal 3 cm wall cell at some headings: in run
+      # 2026-12-11_15-21-33 that blocked a U-turn both ways in 23 of 31 costmap
+      # snapshots, this outline (0.159 m) in none. When the short way round is
+      # blocked the shim turns the long way, and keeps that direction; blocked
+      # both ways, the goal fails (before the patch, DWB took over and turned
+      # the robot back, for 26 s).
+      rotation_footprint: "[[0.105, 0.12], [0.105, -0.12], [-0.105, -0.12], [-0.105, 0.12]]"
       # DWB (the primary controller) parameters
       debug_trajectory_details: true
       min_vel_x: 0.0
       min_vel_y: 0.0
-      # 1.5x the earlier 0.15 m/s and 1.0 rad/s. DWB keeps trajectories within
-      # the pruned path, so it drives at most about forward_prune_distance /
-      # sim_time (0.4 / 1.5 = 0.27 m/s): keep that above max_vel_x.
-      max_vel_x: 0.225
+      # Was 0.15, then 0.225 m/s. DWB keeps trajectories within the pruned
+      # path, so it drives at most about forward_prune_distance / sim_time
+      # (0.4 / 1.2 = 0.33 m/s, below this: sim_time was raised to stop a
+      # stall, see there). Replaying the 2026-12-11_09-48-31 stall, 0.4 / 0.95
+      # capped it at 0.34 m/s.
+      max_vel_x: 0.4
       max_vel_y: 0.0
-      max_vel_theta: 1.5
+      # Was 1.5, then 1.875, then 2.0 rad/s. Keep rotate_to_heading_angular_vel,
+      # the behavior server's max_rotational_vel and the velocity smoother's
+      # limit equal. Turning acceleration (acc_lim_theta) is unchanged: at
+      # 1 rad/s^2 the robot needs 3 s to reach this, so a 90° turn peaks at
+      # about 1.25 rad/s; only long turns get faster.
+      max_vel_theta: 3.0
       min_speed_xy: 0.0
-      max_speed_xy: 0.3
+      max_speed_xy: 0.4   # same as max_vel_x
       min_speed_theta: 0.0
       # Add high threshold velocity for turtlebot 3 issue.
       # https://github.com/ROBOTIS-GIT/turtlebot3_simulations/issues/75
@@ -173,12 +197,25 @@ controller_server:
       vx_samples: 20
       vy_samples: 0
       vtheta_samples: 40
-      sim_time: 1.5
+      # Was 1.5, then 1.2, then 0.8, now 1.2 again. DWB's trajectories stay
+      # within the pruned path, so forward_prune_distance / sim_time caps its
+      # speed (see max_vel_x). At 0.8 DWB stalled beside a wall end (run
+      # 2026-12-11_16-23-15, 63-89 s, 5 cm cells): a forward arc ended on a
+      # costlier cell (BaseObstacle +0.85) and gained less than that in
+      # progress, so standing still won (8.050 vs 8.125) and small turns all
+      # tied: v = 0 with +-0.04 rad/s twitches until the progress checker
+      # aborted. Replaying that stall into controller_server: 0.8 stalls, 1.0
+      # stalls on some cycles, 1.2 drives on at 0.13-0.17 m/s. Raising the goal
+      # critics instead (24) also worked there, but cut corners onto wall ends
+      # before (see GoalAlign below).
+      sim_time: 1.2
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 0.5
       xy_goal_tolerance: 0.15   # keep equal to goal_checker.xy_goal_tolerance
-      trans_stopped_velocity: 0.25
+      # Above max_vel_x, so DWB's RotateToGoal always counts the robot as
+      # stopped, as it did at 0.225 m/s. The shim turns to the goal heading.
+      trans_stopped_velocity: 0.45
       # How far along the path DWB looks for its local goal. In the small maze
       # a whole detour can fit inside the default range, which makes the local
       # goal the frontier itself, possibly just behind a wall; the goal critics
@@ -192,7 +229,11 @@ controller_server:
       # the robot.
       # Also where the goal critics aim (the local goal is the end of the pruned
       # path). At 0.5 that point was round the next corner and the robot took a
-      # shorter line than the path; 0.3 keeps it on the corner it is turning.
+      # shorter line than the path.
+      # 0.3 for part of 2026-12-11 stalled DWB at junctions: the local goal
+      # was so close that driving into the corridor (higher BaseObstacle
+      # cost) scored worse than standing still (run 2026-12-11_09-48-31,
+      # 7 of 15 failed goals). Back to 0.4; see sim_time for the speed it allows.
       forward_prune_distance: 0.4
       short_circuit_trajectory_evaluation: true
       stateful: true
@@ -234,7 +275,7 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.05
+      resolution: 0.03   # maze.launch.py sets it from its map_resolution argument
       # The mecanum robot (maze_description): 0.200 m long (the plate) and
       # 0.230 m wide (the wheels' outer faces), centred on base_link, plus 1 cm.
       # DWB checks its trajectories with this outline.
@@ -332,7 +373,9 @@ global_costmap:
       transform_tolerance: 0.5
       # The hard minimum distance between a planned path and a wall: Smac
       # treats every cell within this of an occupied cell as blocked. On the
-      # 5 cm grid only steps matter: 0.15 let paths pass 0.158 m from a wall
+      # 3 cm grid (since 2026-12-11) paths can come to 0.182 m of a wall cell's
+      # centre; the numbers below are from the old 5 cm grid, where only steps
+      # mattered: 0.15 let paths pass 0.158 m from a wall
       # cell's centre, 0.16-0.18 all give 0.200 m, 0.19-0.20 give 0.206 m,
       # and from 0.21 the finished maze splits apart (0.48 m corridors).
       # 0.18 (was 0.15) leaves a lane mostly 2 cells wide down each corridor.
@@ -347,13 +390,15 @@ global_costmap:
       # and after two failures in a row maze_recovery's collision_recovery
       # backs the robot up along its path history (Nav2's own back-off is gone).
       robot_radius: 0.18
-      resolution: 0.05
+      # Set by the static layer from SLAM's map anyway; maze.launch.py sets it
+      # from its map_resolution argument too.
+      resolution: 0.03
       track_unknown_space: true
       # Only SLAM's map (static_layer), no live lidar layers. The map is built
       # from the same lidar, and the live scans land a cell off Hector's map in
       # places: in run 2026-12-09_23-48-40 they added about 110 wall cells
       # beside the map's walls. Each was inflated to robot_radius and closed the
-      # one-cell lane left between Hector's 10 cm thick walls, so the planner
+      # one-cell lane left between Hector's 10 cm thick walls (5 cm grid), so the planner
       # found no path (208) within 0.06 s, 20 times, even back to the start.
       # The local costmap keeps the live layers for avoiding obstacles.
       plugins: ["static_layer", "recovery_layer", "inflation_layer"]
@@ -456,7 +501,7 @@ planner_server:
       # turned the robot in place to face map east at every goal, 70-90° off
       # its approach (run 2026-12-04_12-48-43).
       use_final_approach_orientation: true
-      downsample_costmap: false     # keep the 5 cm cells: corridors are only 10 cells wide
+      downsample_costmap: false     # keep the 3 cm cells: corridors are only ~16 cells wide
       downsampling_factor: 1
       max_iterations: 1000000
       max_on_approach_iterations: 1000
@@ -493,7 +538,7 @@ behavior_server:
     robot_base_frame: base_link
     transform_timeout: 0.1
     simulate_ahead_time: 2.0
-    max_rotational_vel: 1.5
+    max_rotational_vel: 3.0      # same as FollowPath max_vel_theta
     min_rotational_vel: 0.4
     rotational_acc_lim: 1.0      # avoid wheel slip; see FollowPath acc_lim_theta
     enable_stamped_cmd_vel: true
@@ -607,8 +652,10 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [0.5, 0.0, 2.5]
-    min_velocity: [-0.5, 0.0, -2.5]
+    # Linear 0.5 leaves room above FollowPath max_vel_x (0.4); angular is
+    # FollowPath max_vel_theta.
+    max_velocity: [0.5, 0.0, 3.0]
+    min_velocity: [-0.5, 0.0, -3.0]
     deadband_velocity: [0.0, 0.0, 0.0]
     velocity_timeout: 1.0
     # Turning limit avoids wheel slip; see FollowPath acc_lim_theta.

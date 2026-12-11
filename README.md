@@ -84,12 +84,16 @@ ros2 launch maze_sim maze.launch.py [argument:=value ...]
 | `ekf` | `true` | Fuse wheel odometry with the IMU gyro in an EKF; `false` uses wheel odometry alone |
 | `world` | `maze_sim/worlds/maze.sdf` | World file to load (see below) |
 | `x_pose`, `y_pose` | `0.25`, `-0.25` | Robot start position (m) |
+| `real_time_factor` | `1.0` | Run the simulation up to this many times faster than real time (0.1-10). A ceiling only: a busy machine runs slower, so check the real-time factor the monitor shows. `gui:=false rviz:=false` leave more CPU for it |
+| `clock_rate` | `250` | Publish `/clock` at most this many times per simulated second (100-1000; `0` = every 1 ms physics step, as Gazebo does). Every node on simulation time handles each tick |
+
+`map_resolution:=0.03` sets the grid cell size, in metres, of SLAM's map (Hector or slam_toolbox) and of both Nav2 costmaps, overriding their parameter files; Hector's map keeps the area set in `hector_maze.yaml`. explore_lite and collision_recovery take the cell size from the map.
 
 `--show-args` lists every argument, including the parameter-file overrides: `slam_params` (slam_toolbox), `hector_params` (Hector), `nav_params`, `explore_params` and `ekf_params`, each defaulting to the matching file in `maze_navigation/config/`, and `recovery_params` (`maze_recovery/config/recovery.yaml`).
 
 **SLAM backends.** `slam_toolbox` (the default) uses odometry as the starting guess for scan matching and closes loops. `hector` (`hector_mapping`, configured in `maze_navigation/config/hector_maze.yaml`) matches each scan against the map built so far, with no odometry and no loop closure. That makes it a useful check that mapping doesn't depend on the wheels, but it can lose track on fast turns. Both publish `/map` and `map -> odom`, so Nav2 and explore_lite work the same with either.
 
-**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits), `maze_big.sdf` (3 m square, 3 exits) and `maze_big_low_wall.sdf` (the same maze with a wall too low for the lidar, for testing collision recovery). For example, to explore the big maze with Hector and no RViz:
+**Worlds** are in `maze_sim/worlds/`: `maze.sdf` (the default small maze), `two_exits_3m.sdf` (3 m square, 2 exits), `maze_big.sdf` (3 m square, 3 exits) and `maze_big_low_wall.sdf` (the same maze with a wall too low for the lidar, for testing collision recovery). `loop_closure_twins_5m.sdf` (5 m square, 3 exits) has three walled 4 x 4-cell blocks with identical walls inside, to show slam_toolbox closing a loop in the wrong block; run it with `slam_params:=$(ros2 pkg prefix maze_navigation)/share/maze_navigation/config/slam_maze_false_loop_demo.yaml`, which restores the loop-closure search window from before commit e769d32 (demo only). Its layout and a picture are in `maze_sim/layouts/`. For example, to explore the big maze with Hector and no RViz:
 
 ```bash
 ros2 launch maze_sim maze.launch.py world:=$(ros2 pkg prefix maze_sim)/share/maze_sim/worlds/maze_big.sdf \

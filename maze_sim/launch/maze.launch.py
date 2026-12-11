@@ -1,19 +1,23 @@
 import json
+import math
 import os
 import re
 import subprocess
+import tempfile
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument,
+from launch.actions import (DeclareLaunchArgument, GroupAction, SetEnvironmentVariable,
                             IncludeLaunchDescription, LogInfo, OpaqueFunction,
                             Shutdown, TimerAction)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetParameter
+from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
 import xacro
+import yaml
 
 
 def start_gazebo_server(context):
@@ -34,20 +38,77 @@ def start_gazebo_server(context):
     if not os.path.isfile(world_path):
         raise RuntimeError(f'World file not found: {world_path}')
 
+    rtf = real_time_factor(context)
+    sim_world = world_with_real_time_factor(world_path, rtf)
+
     ros_gz_sim = get_package_share_directory('ros_gz_sim')
     return [
-        LogInfo(msg=f'Loading world: {world_path}'),
+        LogInfo(msg=f'Loading world: {world_path} (real_time_factor {rtf:g})'),
         ground_truth_bridge(world_path),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(ros_gz_sim, 'launch', 'gz_sim.launch.py')
             ),
             launch_arguments={
-                'gz_args': f'-r -s -v2 {world_path}',
+                'gz_args': f'-r -s -v2 {sim_world}',
                 'on_exit_shutdown': 'true',
             }.items(),
         ),
     ]
+
+
+MIN_RTF, MAX_RTF = 0.1, 10.0   # outside this, refuse to start
+
+
+def real_time_factor(context):
+    """The real_time_factor launch argument, checked."""
+    text = LaunchConfiguration('real_time_factor').perform(context)
+    try:
+        rtf = float(text)
+    except ValueError:
+        raise RuntimeError(f'real_time_factor must be a number, not {text!r}')
+    if not MIN_RTF <= rtf <= MAX_RTF:
+        raise RuntimeError(f'real_time_factor must be between {MIN_RTF:g} and {MAX_RTF:g}, '
+                           f'not {rtf:g}')
+    return rtf
+
+
+def world_with_real_time_factor(world_path, rtf):
+    """The world to load: world_path, or a copy of it set to run at rtf x real time.
+
+    Gazebo runs a world no faster than its <physics> real_time_factor (1 when
+    the world has no <physics>, as make_maze.py's don't). It is only a ceiling:
+    a machine that can't keep up runs slower, so check the speed actually
+    reached (the Gazebo window shows it; maze_monitor runs record /clock).
+    The copy goes to a temporary directory; the world file is not changed.
+    """
+    if rtf == 1.0:
+        return world_path
+    with open(world_path) as f:
+        sdf = f.read()
+    tag = f'<real_time_factor>{rtf:g}</real_time_factor>'
+    physics = re.search(r'<physics\b[^>]*?(/>|>.*?</physics>)', sdf, re.S)
+    if physics and physics.group(1) != '/>':
+        block = physics.group(0)
+        if '<real_time_factor>' in block:
+            new = re.sub(r'<real_time_factor>.*?</real_time_factor>', tag, block, flags=re.S)
+        else:
+            new = block.replace('</physics>', f'  {tag}\n    </physics>')
+        sdf = sdf[:physics.start()] + new + sdf[physics.end():]
+    else:
+        if physics:  # an empty <physics/>
+            sdf = sdf[:physics.start()] + sdf[physics.end():]
+        world = re.search(r'<world\b[^>]*>', sdf)
+        if not world:
+            raise RuntimeError(f'No <world> element in {world_path}')
+        sdf = (sdf[:world.end()] +
+               f'\n    <physics name="maze_physics" type="ignored">\n      {tag}\n    </physics>' +
+               sdf[world.end():])
+    out_dir = tempfile.mkdtemp(prefix='maze_world_')
+    out = os.path.join(out_dir, os.path.basename(world_path))
+    with open(out, 'w') as f:
+        f.write(sdf)
+    return out
 
 
 def ground_truth_bridge(world_path):
@@ -80,6 +141,40 @@ def is_true(value):
     return value.strip().lower() in ('true', '1', 'yes')
 
 
+# Grid cell size (map_resolution): set on every grid from one launch argument.
+# Hector's map keeps the area its params file gives it (map_size x
+# map_resolution there), so its cell count changes with the cell size.
+MIN_RESOLUTION, MAX_RESOLUTION = 0.01, 0.1   # m; outside this, refuse to start
+
+
+def map_resolution(context):
+    """The map_resolution launch argument, in metres, checked."""
+    text = LaunchConfiguration('map_resolution').perform(context)
+    try:
+        res = float(text)
+    except ValueError:
+        raise RuntimeError(f'map_resolution must be a number of metres, not {text!r}')
+    if not MIN_RESOLUTION <= res <= MAX_RESOLUTION:
+        raise RuntimeError(f'map_resolution must be between {MIN_RESOLUTION} and '
+                           f'{MAX_RESOLUTION} m, not {res}')
+    return res
+
+
+def hector_grid(params_file, res):
+    """Hector's map_resolution and map_size for cells of `res` metres.
+
+    The map covers the same area as in params_file. Each multi-resolution level
+    halves the cell count, so map_size is rounded up to a multiple of
+    2 ** (levels - 1).
+    """
+    with open(params_file) as f:
+        p = yaml.safe_load(f)['hector_mapping']['ros__parameters']
+    extent = p['map_size'] * p['map_resolution']
+    step = 2 ** (int(p.get('map_multi_res_levels', 3)) - 1)
+    size = int(math.ceil(extent / res / step - 1e-9)) * step
+    return {'map_resolution': res, 'map_size': size}, size * res
+
+
 # Seconds after launch. Nav2 takes about 7 s to activate, so explore_lite starts
 # well after it is ready.
 NAV2_START_DELAY = 5.0
@@ -100,7 +195,9 @@ def start_nav_and_explore(context):
     if nav or explore:
         if not os.path.isfile(nav_params):
             raise RuntimeError(f'Nav2 params file not found: {nav_params}')
-        rewrites = {}
+        res = map_resolution(context)
+        rewrites = {f'{costmap}.{costmap}.ros__parameters.resolution': str(res)
+                    for costmap in ('global_costmap', 'local_costmap')}
         if is_true(LaunchConfiguration('recovery').perform(context)):
             actions += start_recovery(context, explore, use_sim_time)
             # collision_recovery sits between Nav2 and the motors: Nav2's last
@@ -115,28 +212,20 @@ def start_nav_and_explore(context):
             rewrites['planner_server.ros__parameters.GridBased.allow_unknown'] = 'false'
             for costmap in ('global_costmap', 'local_costmap'):
                 rewrites[f'{costmap}.{costmap}.ros__parameters.exit_keepout.enabled'] = 'false'
-        if rewrites:
+        if rewrites:  # always: the costmaps' resolution
             nav_params = RewrittenYaml(
                 source_file=nav_params,
                 param_rewrites=rewrites,
                 convert_types=True).perform(context)
-        nav2_bringup = get_package_share_directory('nav2_bringup')
         actions.append(LogInfo(
-            msg=f'Starting Nav2 in {NAV2_START_DELAY:g} s with: {nav_params}'))
+            msg=f'Starting Nav2 ({", ".join(NAV2_SERVERS)}) in {NAV2_START_DELAY:g} s '
+                f'with: {nav_params}'))
         # Start Nav2 after Gazebo and SLAM instead of all at once. When ~20 processes
         # start together, a lifecycle reply from a Nav2 server can be lost while the
         # nodes are still discovering each other; the lifecycle manager then waits
         # forever and Nav2 never activates ("Waiting to connect to move_base nav2 server").
-        actions.append(TimerAction(period=NAV2_START_DELAY, actions=[IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-                os.path.join(nav2_bringup, 'launch', 'navigation_launch.py')
-            ),
-            launch_arguments={
-                'use_sim_time': use_sim_time,
-                'params_file': nav_params,
-                'autostart': 'true',
-            }.items(),
-        )]))
+        actions.append(TimerAction(period=NAV2_START_DELAY,
+                                   actions=[nav2_servers(nav_params, use_sim_time)]))
 
     if explore:
         # explore_lite exits once the robot is back at its start (or could not get
@@ -159,6 +248,52 @@ def start_nav_and_explore(context):
             on_exit=on_exit,
         )]))
     return actions
+
+
+# The Nav2 servers the maze uses, each (package, executable, remappings).
+# nav2_bringup's navigation_launch.py also starts smoother_server, route_server,
+# behavior_server, waypoint_follower and docking_server. Nothing here uses them:
+# the behavior trees (maze_navigation/config/behavior_trees) only plan and
+# follow paths, and collision_recovery backs up on its own. Idle, each still
+# used 19-31% of a CPU core (2026-12-11, twins maze), so they are not started.
+# Add one back here if a behavior tree starts to use it.
+NAV2_NODES = {
+    'controller_server': ('nav2_controller', 'controller_server', [('cmd_vel', 'cmd_vel_nav')]),
+    'planner_server': ('nav2_planner', 'planner_server', []),
+    'bt_navigator': ('nav2_bt_navigator', 'bt_navigator', []),
+    'velocity_smoother': ('nav2_velocity_smoother', 'velocity_smoother',
+                          [('cmd_vel', 'cmd_vel_nav')]),
+    'collision_monitor': ('nav2_collision_monitor', 'collision_monitor', []),
+}
+NAV2_SERVERS = list(NAV2_NODES)
+
+
+def nav2_servers(nav_params, use_sim_time):
+    """Nav2's servers and lifecycle manager, as nav2_bringup's navigation_launch.py
+    starts them (no namespace, composition or respawn), but only NAV2_NODES."""
+    params = ParameterFile(
+        RewrittenYaml(source_file=nav_params, root_key='',
+                      param_rewrites={'autostart': 'true'}, convert_types=True),
+        allow_substs=True)  # nav2_maze.yaml uses $(find-pkg-share ...)
+    nodes = [
+        Node(package=package, executable=executable, name=name, output='screen',
+             parameters=[params], arguments=['--ros-args', '--log-level', 'info'],
+             remappings=remappings)
+        for name, (package, executable, remappings) in NAV2_NODES.items()
+    ]
+    return GroupAction([
+        SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '1'),
+        SetParameter('use_sim_time', is_true(use_sim_time)),
+        *nodes,
+        Node(
+            package='nav2_lifecycle_manager',
+            executable='lifecycle_manager',
+            name='lifecycle_manager_navigation',
+            output='screen',
+            arguments=['--ros-args', '--log-level', 'info'],
+            parameters=[{'autostart': True}, {'node_names': NAV2_SERVERS}],
+        ),
+    ])
 
 
 RECOVERY_CMD_IN = 'cmd_vel_monitored'
@@ -196,6 +331,44 @@ def start_recovery(context, explore, use_sim_time):
 
 ROBOT_NAME = 'mecanum_bot'
 
+# Gazebo publishes its clock on every physics step: 1000 times per simulated
+# second. Every node on simulation time (about 20 here, several in Python)
+# handles each one, and at real_time_factor 2 that is 2000 a second each.
+# Nothing needs it that fine: the fastest timers on simulation time run at 50 Hz
+# (slam_toolbox's transform), and sensor messages carry their own stamps.
+CLOCK_FULL_RATE = '/clock_gz'
+MAX_CLOCK_RATE = 1000.0   # Hz; the physics step rate (1 ms steps)
+
+
+def sim_clock_rate(context):
+    """The clock_rate launch argument (Hz of simulated time; 0 = every step), checked."""
+    text = LaunchConfiguration('clock_rate').perform(context)
+    try:
+        rate = float(text)
+    except ValueError:
+        raise RuntimeError(f'clock_rate must be a number of Hz, not {text!r}')
+    if rate != 0 and not 100.0 <= rate <= MAX_CLOCK_RATE:
+        raise RuntimeError(f'clock_rate must be 0 (every step) or 100-{MAX_CLOCK_RATE:g} Hz, '
+                           f'not {rate:g}')
+    return 0.0 if rate >= MAX_CLOCK_RATE else rate
+
+
+def clock_throttle(rate, rtf):
+    """Republish the simulator's clock on /clock at most `rate` times per simulated second.
+
+    topic_tools throttle counts wall time, so it is given rate x real_time_factor
+    per wall second. When the machine can't reach real_time_factor, the clock
+    simply ticks more finely in simulated time.
+    """
+    return Node(
+        package='topic_tools',
+        executable='throttle',
+        name='clock_throttle',
+        arguments=['messages', CLOCK_FULL_RATE, f'{rate * rtf:g}', '/clock'],
+        parameters=[{'use_sim_time': False}],
+        output='screen',
+    )
+
 
 def robot_description_cmd(context):
     """Start robot_state_publisher with the mecanum robot (maze_description xacro)."""
@@ -225,6 +398,7 @@ def spawn_robot(context):
     use_sim_time = is_true(LaunchConfiguration('use_sim_time').perform(context))
     maze_sim = get_package_share_directory('maze_sim')
 
+    clock_rate = sim_clock_rate(context)
     actions = [
         Node(
             package='ros_gz_sim',
@@ -238,9 +412,13 @@ def spawn_robot(context):
             executable='parameter_bridge',
             arguments=['--ros-args', '-p', 'config_file:=' + os.path.join(
                 maze_sim, 'config', 'mecanum_bridge.yaml')],
+            # With a clock rate, the simulator's clock goes to clock_throttle first
+            remappings=[('/clock', CLOCK_FULL_RATE)] if clock_rate else [],
             output='screen',
         ),
     ]
+    if clock_rate:
+        actions.append(clock_throttle(clock_rate, real_time_factor(context)))
 
     if not is_true(LaunchConfiguration('ekf').perform(context)):
         actions.append(Node(
@@ -266,7 +444,9 @@ def spawn_robot(context):
     return actions
 
 
-MONITORED_ARGS = ('world', 'x_pose', 'y_pose', 'use_sim_time', 'slam', 'slam_backend', 'rviz',
+MONITORED_ARGS = ('world', 'real_time_factor', 'clock_rate', 'x_pose', 'y_pose', 'use_sim_time', 'slam',
+                  'slam_backend',
+                  'map_resolution', 'rviz',
                   'gui', 'nav', 'explore', 'shutdown_when_done', 'ekf', 'slam_params',
                   'hector_params', 'nav_params', 'explore_params', 'ekf_params',
                   'recovery', 'recovery_params')
@@ -311,6 +491,18 @@ def generate_launch_description():
             'world', default_value=os.path.join(maze_sim, 'worlds', 'maze.sdf'),
             description='Path to the SDF world file to load'),
         DeclareLaunchArgument(
+            'real_time_factor', default_value='1.0',
+            description='Run the simulation up to this many times faster than real time '
+                        f'({MIN_RTF:g}-{MAX_RTF:g}). A ceiling only: a busy machine runs '
+                        'slower. Everything else runs on the simulation clock and keeps up '
+                        'only if the CPU has room (gui:=false and rviz:=false help)'),
+        DeclareLaunchArgument(
+            'clock_rate', default_value='250',
+            description='Publish the simulation clock (/clock) at most this many times '
+                        'per simulated second (100-1000; 0 or 1000: every 1 ms physics '
+                        'step, as Gazebo does). Every node on simulation time handles '
+                        'each tick, so fewer ticks leave more CPU for the simulation'),
+        DeclareLaunchArgument(
             'x_pose', default_value='0.25',
             description='Robot spawn x position (m)'),
         DeclareLaunchArgument(
@@ -322,6 +514,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'slam', default_value='true',
             description='Start SLAM (the backend chosen by slam_backend)'),
+        DeclareLaunchArgument(
+            'map_resolution', default_value='0.03',
+            description='Grid cell size (m) for SLAM\'s map (Hector or slam_toolbox) '
+                        'and both Nav2 costmaps; overrides their params files. '
+                        f'{MIN_RESOLUTION}-{MAX_RESOLUTION} m. explore_lite and '
+                        'collision_recovery follow the map.'),
         DeclareLaunchArgument(
             'slam_backend', default_value='slam_toolbox',
             choices=['slam_toolbox', 'hector'],
@@ -411,9 +609,15 @@ def generate_launch_description():
         if not is_true(slam.perform(context)):
             return []
         backend = LaunchConfiguration('slam_backend').perform(context)
+        res = map_resolution(context)
         if backend == 'slam_toolbox':
+            slam_params = RewrittenYaml(
+                source_file=os.path.abspath(os.path.expanduser(
+                    LaunchConfiguration('slam_params').perform(context))),
+                param_rewrites={'slam_toolbox.ros__parameters.resolution': str(res)},
+                convert_types=True).perform(context)
             return [
-                LogInfo(msg='SLAM: slam_toolbox with '
+                LogInfo(msg=f'SLAM: slam_toolbox, {res:g} m cells, with '
                             + LaunchConfiguration('slam_params').perform(context)),
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(
@@ -421,20 +625,24 @@ def generate_launch_description():
                     ),
                     launch_arguments={
                         'use_sim_time': use_sim_time,
-                        'slam_params_file': LaunchConfiguration('slam_params'),
+                        'slam_params_file': slam_params,
                     }.items(),
                 ),
             ]
         if backend == 'hector':
-            hector_params = LaunchConfiguration('hector_params').perform(context)
+            hector_params = os.path.abspath(os.path.expanduser(
+                LaunchConfiguration('hector_params').perform(context)))
+            grid, extent = hector_grid(hector_params, res)
             return [
-                LogInfo(msg=f'SLAM: Hector (hector_mapping) with {hector_params}'),
+                LogInfo(msg=f'SLAM: Hector (hector_mapping), {res:g} m cells '
+                            f'({grid["map_size"]} x {grid["map_size"]}, {extent:.1f} m), '
+                            f'with {hector_params}'),
                 Node(
                     package='hector_mapping',
                     executable='hector_mapping_node',
                     name='hector_mapping',
                     output='screen',
-                    parameters=[hector_params, {'use_sim_time': use_sim_time}],
+                    parameters=[hector_params, {'use_sim_time': use_sim_time, **grid}],
                 ),
             ]
         raise RuntimeError(

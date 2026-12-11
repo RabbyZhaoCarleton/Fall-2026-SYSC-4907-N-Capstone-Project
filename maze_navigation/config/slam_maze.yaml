@@ -78,7 +78,14 @@ slam_toolbox:
     correlation_search_space_smear_deviation: 0.02
 
     # Correlation Parameters - Loop Closure Parameters
-    loop_search_space_dimension: 8.0
+    # maze: 8.0. The loop matcher searches a square this wide (m) around the
+    # current pose, so 8.0 let a closure move the robot anywhere in the maze.
+    # Grid-maze corridors look alike: in 2026-12-11_09-36-43 a closure moved
+    # the pose 3.5 m back to the start area while its error vs ground truth
+    # was 3.7 cm. 0.5 limits a closure to a ±0.25 m correction: above the
+    # worst SLAM drift seen (17 cm) but half a 0.5 m maze cell, so a closure
+    # cannot snap the robot into the neighbouring cell's look-alike corridor.
+    loop_search_space_dimension: 0.5
     loop_search_space_resolution: 0.05
     loop_search_space_smear_deviation: 0.03
 

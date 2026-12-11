@@ -151,6 +151,17 @@ controller_server:
       # toward the path whenever that was >45° off; the robot swung between the
       # two for 27 s until the progress checker aborted (run 2026-11-27_08-19-55).
       rotate_to_goal_heading: true
+      # Outline checked for collisions while turning in place (patch 0002): the
+      # robot's body (0.200 x 0.230 m, see the costmap footprint below) plus
+      # 0.5 cm, instead of the costmap footprint's 1 cm. A turn has no tracking
+      # error to pad for, and in a 0.5 m corridor the costmap footprint's corners
+      # (0.167 m out) reach a lethal 3 cm wall cell at some headings: in run
+      # 2026-12-11_15-21-33 that blocked a U-turn both ways in 23 of 31 costmap
+      # snapshots, this outline (0.159 m) in none. When the short way round is
+      # blocked the shim turns the long way, and keeps that direction; blocked
+      # both ways, the goal fails (before the patch, DWB took over and turned
+      # the robot back, for 26 s).
+      rotation_footprint: "[[0.105, 0.12], [0.105, -0.12], [-0.105, -0.12], [-0.105, 0.12]]"
       # DWB (the primary controller) parameters
       debug_trajectory_details: true
       min_vel_x: 0.0

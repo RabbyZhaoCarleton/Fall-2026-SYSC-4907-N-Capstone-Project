@@ -1,0 +1,41 @@
+# task_manager parameters.
+task_manager:
+  ros__parameters:
+    global_frame: map
+    base_frame: base_footprint
+    autostart: false              # false: wait for Start (GUI or ~/start)
+    wait_for_exploration: true    # false: the map and exits are already known
+
+    # ------------------------------------------------ objects at the entrance
+    # Where the robot stands to see all objects: x, y (m), heading (rad) in the map frame.
+    # SLAM's map starts where the robot started, so 0, 0, 0 is the starting place.
+    scan_pose: [0.0, 0.0, 0.0]
+    drive_to_scan_pose: true
+    expected_objects: 0           # 0 = not known; otherwise it asks for help if some are missing
+    scan_quiet_time: 3.0          # s without a new object before the scan ends
+    scan_timeout: 30.0            # s
+    merge_radius: 0.05            # m; keep objects of the same class further apart than this
+
+    # ------------------------------------------------------------------ exits
+    exits_file: ""                # empty: config/exits.yaml of this package
+    exit_match_radius: 0.6        # m between a name's position and the exit really found
+    exit_wait: 30.0               # s
+
+    # ---------------------------------------------------------------- driving
+    # More than collision_recovery's stuck_failures (2): after two failed goals it frees the
+    # robot, and the mission should then still have attempts left.
+    nav_attempts: 4
+    nav_timeout: 180.0            # s for one drive
+
+    # ----------------------------------------------------- loading, unloading
+    # operator: a person does it and calls ~/confirm. simulated: waits, for simulation.
+    # The robotic arm is on hold; ros/manipulation.py is where it plugs in.
+    manipulator: operator
+    pick_attempts: 5              # for an arm (proposal 2.3.4)
+
+    # ----------------------------------------------------------------- safety
+    link_timeout: 10.0            # s without the GUI's heartbeat before stopping (NFR-8); 0 = off
+    max_collisions: 1             # more than this: stop and ask for help; -1 = never
+    time_limit: 1800.0            # s, NFR-4, only reported
+
+    log_folder: ~/maze_runs

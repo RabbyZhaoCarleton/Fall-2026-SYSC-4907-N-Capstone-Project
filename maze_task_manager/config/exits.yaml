@@ -1,0 +1,13 @@
+# Which exit is which, roughly. Used until something reads the signs on the bins.
+#
+# explore_lite measures where the exits are; this file only gives them their names. Each
+# name goes to the nearest exit found, up to exit_match_radius (0.6 m) away.
+#
+# x, y are metres in the map frame: x points where the robot faced at the start, y to its
+# left. Example:
+#   exits:
+#     exit_A: {x: 1.75, y: 0.25}
+#     exit_B: {x: 2.75, y: -0.50}
+#
+# Empty: the exits must be named on /delivery/exit_labels, or the mission asks for help.
+exits: {}

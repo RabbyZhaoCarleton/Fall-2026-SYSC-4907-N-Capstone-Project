@@ -1,0 +1,16 @@
+# object_classifier parameters. The classes and colors are in objects.yaml.
+object_classifier:
+  ros__parameters:
+    objects_file: ""              # empty: the objects.yaml installed with this package
+    consecutive_frames: 5         # equal frames needed before a result counts (proposal 2.3.3)
+    timeout: 3.0                  # s without a confirmed result -> needs_new_view
+    horizontal_fov_deg: 66.0      # Camera Module 3 (standard lens); used until camera_info
+                                  # brings a real calibration
+    # Where the camera is, relative to the middle of the robot on the floor.  MEASURE:
+    # sizes and positions are only as good as these. 1 degree of tilt moves an object
+    # 40 cm away by about 2 cm.
+    camera_x: 0.10                # m forward
+    camera_y: 0.0                 # m left
+    camera_z: 0.15                # m above the floor
+    camera_pitch_deg: 25.0        # degrees downward
+    base_frame: base_footprint

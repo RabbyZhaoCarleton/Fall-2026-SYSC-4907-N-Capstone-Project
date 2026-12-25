@@ -1,0 +1,46 @@
+# What the classifier looks for, and which exit each class goes to.
+#
+# This file is the lookup table of proposal 2.3.3 (step 4). Change it here and nowhere
+# else when the objects or exits change; no code changes needed.
+
+# HSV ranges in OpenCV's scale: hue 0-180, saturation and value 0-255. These are starting
+# values. Set them from pictures taken in the test area, under its lights:
+#   ros2 run maze_vision color_range picture.jpg --box X Y W H
+# Cardboard is a pale orange (hue about 12-18, saturation up to about 110), so the
+# saturation limits below keep the walls out. Avoid orange, brown and yellow objects.
+colors:
+  red:                          # two ranges, because red sits on both ends of the hue scale
+    - {low: [0, 130, 50], high: [9, 255, 255]}
+    - {low: [170, 130, 50], high: [180, 255, 255]}
+  blue:
+    - {low: [95, 110, 40], high: [130, 255, 255]}
+  green:
+    - {low: [40, 90, 35], high: [85, 255, 255]}
+
+# class: color, accepted shapes (triangle, square, rectangle, polygon, round), size range
+# (width across, cm) and exit. A cube seen at an angle shows 4 to 6 corners, so it needs
+# square, rectangle AND polygon. The size of the real objects isn't decided yet, so the
+# ranges are wide; narrow them once the objects are printed.
+classes:
+  red_cube:
+    color: red
+    shapes: [square, rectangle, polygon]
+    size_cm: [2.5, 9.0]
+    exit: exit_A
+  blue_cylinder:
+    color: blue
+    shapes: [round]
+    size_cm: [2.5, 9.0]
+    exit: exit_B
+  green_prism:
+    color: green
+    shapes: [triangle, polygon, square, rectangle]
+    size_cm: [2.5, 9.0]
+    exit: exit_C
+
+processing:
+  process_width: 640            # images are scaled down to this width first
+  blur: 3                       # px, odd
+  morph: 3                      # px, removes specks and holes up to about this size
+  min_area: 0.0008              # smallest object, share of the image
+  min_solidity: 0.85            # below this the outline is probably two objects

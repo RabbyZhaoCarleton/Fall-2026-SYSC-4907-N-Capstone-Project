@@ -1,0 +1,34 @@
+# esp32_bridge parameters. The bridge sends the firmware's share of these to the ESP32
+# every time it connects, so changing them needs no new firmware upload.
+#
+# MEASURE = a guess until measured on the robot. The commands are in docs/motor-guide.md.
+esp32_bridge:
+  ros__parameters:
+    port: /dev/esp32              # see "The serial port" in docs/motor-guide.md
+    cmd_vel_stamped: true         # main sends TwistStamped (Nav2, collision_recovery)
+    publish_tf: false             # the EKF publishes odom -> base_footprint
+    odom_frame: odom
+    base_frame: base_footprint
+
+    # ----------------------------------------------------------------- chassis
+    wheel_radius: 0.040           # m, 80 mm wheels
+    wheelbase: 0.110              # m, front to rear axle        MEASURE (from a product photo)
+    track: 0.193                  # m, left to right wheel       MEASURE (from a product photo)
+    counts_per_rev: 1100.0        # counts per wheel turn        MEASURE: wheel_check --cpr
+    encoder_signs: [1, 1, 1, 1]   # FL, FR, RL, RR; -1 = reversed  MEASURE: wheel_check
+    full_speed: 15.0              # rad/s at full throttle       MEASURE: wheel_check
+
+    # ----------------------------------------------------------- speed control
+    kp: 0.03                      # throttle per rad/s of error
+    ki: 0.15                      # throttle per rad/s of error per second
+    max_linear_accel: 1.0         # m/s^2; keep equal to drive_max_accel in maze_recovery's
+                                  # recovery.yaml: its collision check expects this ramp
+    max_angular_accel: 6.0        # rad/s^2
+
+    # --------------------------------------------------- trust in the odometry
+    # Standard deviations for the EKF. Raise one if the wheels slip more that way.
+    stddev_vx: 0.02               # m/s
+    stddev_vy: 0.04               # m/s, mecanum rollers slip more sideways
+    stddev_wz: 0.10               # rad/s
+
+    battery_cells: 3

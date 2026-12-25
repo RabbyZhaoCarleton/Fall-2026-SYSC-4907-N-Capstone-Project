@@ -41,6 +41,11 @@ const float MAX_THROTTLE  = 0.70f;
 const int ENC_A_PIN[NUM_WHEELS] = {34, 32, 36, 25};
 const int ENC_B_PIN[NUM_WHEELS] = {35, 33, 39, 26};
 
+// ------------------------------------------------------------- IMU
+// GY-BNO055 on the ESP32's default I2C pins (lidar_bringup/pinout.py).
+const int IMU_SDA_PIN = 21;
+const int IMU_SCL_PIN = 22;
+
 // ------------------------------------------------------------- safety inputs
 // Emergency stop: pressed = LOW. The pull-up makes an unconnected pin read as
 // "not pressed", so the firmware also works before the switch is wired. This is

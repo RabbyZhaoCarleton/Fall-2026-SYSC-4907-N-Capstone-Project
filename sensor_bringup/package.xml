@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sensor_bringup</name>
+  <version>0.1.0</version>
+  <description>Calibration and acceptance tests for the robot's sensors: the BNO055 IMU so far. The driver itself is arduino/robot_firmware (ESP32) plus esp32_bridge (Raspberry Pi).</description>
+  <maintainer email="rabbynun@todo.todo">rabbynun</maintainer>
+  <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>esp32_bridge</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

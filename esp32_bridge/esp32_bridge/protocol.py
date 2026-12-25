@@ -11,6 +11,7 @@ FLAGS = {
     1 << 2: 'ENCODER_REVERSED',
     1 << 3: 'WHEEL_STALLED',
     1 << 4: 'NOT_CONFIGURED',
+    1 << 5: 'IMU_MISSING',
 }
 FLAG_ESTOP = 1 << 0
 # Normal while nothing is driving the robot, so not reported as a fault.

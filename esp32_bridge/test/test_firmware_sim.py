@@ -142,6 +142,60 @@ def test_dead_encoder_is_reported_and_speed_stays_bounded(robot):
     assert 0 < max(throttle) <= 0.2 / R / 15.0 + 0.36
 
 
+def imu_samples(robot, seconds, body=None):
+    out, end, last = [], time.monotonic() + seconds, 0.0
+    while time.monotonic() < end:
+        if body and time.monotonic() - last > 0.05:
+            robot.link.send(body)
+            last = time.monotonic()
+        out += [[int(x) for x in f] for k, f in robot.link.receive() if k == 'I']
+    return out
+
+
+def test_imu_measures_turning_and_gravity(robot):
+    r = robot()
+    r.run(1.5)
+    s = imu_samples(r, 1.0)
+    assert 90 <= len(s) <= 105                                  # 100 Hz
+    assert sum(x[6] for x in s) / len(s) / 100 == pytest.approx(9.81, abs=0.05)
+    r.run(1.0, protocol.velocity(0, 0, 1.0))
+    s = imu_samples(r, 0.5, protocol.velocity(0, 0, 1.0))
+    assert sum(x[3] for x in s) / len(s) / 900 == pytest.approx(1.0, abs=0.05)
+    assert not r.status & flag('IMU_MISSING')
+
+
+def test_missing_imu_is_reported_and_the_wheels_still_work(robot):
+    r = robot('--imu', '0')
+    r.run(1.5, protocol.velocity(0.2, 0, 0))
+    assert r.status & flag('IMU_MISSING')
+    assert r.odom.vx == pytest.approx(0.2, abs=0.03)
+
+
+def test_imu_recovers_after_bus_errors(robot):
+    r = robot()
+    r.run(1.5)
+    os.kill(r.proc.pid, signal.SIGUSR2)
+    r.run(0.5)
+    assert r.status & flag('IMU_MISSING')
+    r.run(1.5)
+    assert not r.status & flag('IMU_MISSING')
+    assert imu_samples(r, 0.3)
+
+
+def test_imu_calibration_can_be_read_and_restored(robot):
+    r = robot()
+    r.run(1.2)
+    data = ''.join(f'{i:02X}' for i in range(10, 32))
+    r.link.send(f'L,{data}')
+    r.run(0.3)
+    r.link.send('K')
+    end, got = time.monotonic() + 1.0, None
+    while time.monotonic() < end and got is None:
+        got = next((f[0] for k, f in r.link.receive() if k == 'K'), None)
+    assert got == data
+    assert imu_samples(r, 0.3)                                  # and it runs again
+
+
 def test_damaged_and_silly_messages_are_ignored(robot):
     r = robot()
     good = protocol.frame('V,0.3,0,0')
@@ -149,6 +203,6 @@ def test_damaged_and_silly_messages_are_ignored(robot):
                 protocol.frame('V,nan,0,0'), protocol.frame('V,1'), protocol.frame('M,7,1'),
                 protocol.frame('G,0,0,0,0,0,0,0,0,1,1,1,1')):
         r.link._ser.write(bad)
-    r.run(0.6)
+    r.run(1.5)                                      # also long enough for the IMU to start
     assert r.odom.x == 0 and math.isclose(r.odom.yaw, 0)
     assert r.status == flag('COMMAND_TIMEOUT')      # still configured, never commanded

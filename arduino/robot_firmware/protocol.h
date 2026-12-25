@@ -15,12 +15,18 @@
 //   M,wheel,throttle        run one wheel open loop, -1..1 (calibration only)
 //   C                       clear latched faults
 //   D,0|1                   tuning output (T messages) off / on
+//   K                       read the IMU's calibration (answered with K)
+//   L,<44 hex digits>       give the IMU a calibration saved earlier
 // ESP32 -> Pi
 //   H,version               sent at boot and until settings arrive: "send me G"
-//   A,type                  acknowledges G, C and D
+//   A,type                  acknowledges G, C, D and L
 //   E,ms,c0,c1,c2,c3        total encoder counts, 50 Hz. Totals, not differences, so a
 //                           lost line loses no distance.
 //   S,ms,flags,battery_mv   status, 5 Hz (flags below; battery 0 = not measured)
+//   I,ms,gx,gy,gz,ax,ay,az,qw,qx,qy,qz,calib    IMU, 100 Hz, raw integers:
+//                           gyro 1/900 rad/s, accel 1/100 m/s^2, quaternion 1/16384,
+//                           calib = the BNO055's status byte (2 bits: sys, gyro, accel, mag)
+//   K,<44 hex digits>       the IMU's calibration
 //   T,ms,ref x4,speed x4,throttle x4    wheel speeds in rad/s, for tuning
 //
 // No Arduino code in this file, so it is also compiled and tested on a PC.
@@ -37,6 +43,7 @@ enum StatusFlag : uint32_t {
   FLAG_ENCODER_REVERSED = 1 << 2,   // a wheel counts backwards: motors off until C
   FLAG_WHEEL_STALLED    = 1 << 3,   // told to turn but no counts: blocked, or encoder unplugged
   FLAG_NOT_CONFIGURED   = 1 << 4,   // still using config.h's defaults
+  FLAG_IMU_MISSING      = 1 << 5,   // the BNO055 doesn't answer
 };
 
 inline uint8_t checksum(const char* s, size_t n) {
@@ -72,6 +79,18 @@ inline int parseNumbers(const char* body, float* out, int maxOut) {
     p = (*end == ',') ? end : nullptr;
   }
   return n;
+}
+
+// "0A1B..." -> bytes. True if s is exactly n bytes in hex.
+inline bool parseHex(const char* s, uint8_t* out, size_t n) {
+  if (strlen(s) != 2 * n) return false;
+  for (size_t i = 0; i < n; i++) {
+    char two[3] = {s[2 * i], s[2 * i + 1], 0};
+    char* end;
+    out[i] = (uint8_t)strtoul(two, &end, 16);
+    if (end != two + 2) return false;
+  }
+  return true;
 }
 
 // Adds "$", the checksum and a newline around body. Returns the length, 0 if too long.

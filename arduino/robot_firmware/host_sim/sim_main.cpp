@@ -6,9 +6,11 @@
 // back into encoder edges, which call the firmware's own interrupt routines.
 //
 //   robot_sim [--link /tmp/esp32] [--reverse-encoder N] [--dead-encoder N] [--blocked N]
+//             [--imu 0]        (no IMU connected)
 //
-// kill -USR1 <pid> toggles the emergency stop.
+// kill -USR1 <pid> toggles the emergency stop; -USR2 makes 10 IMU reads in a row fail.
 #include "Arduino.h"
+#include "Wire.h"
 #include "../config.h"
 
 #include <chrono>
@@ -65,6 +67,40 @@ static void stepChassis(double dt) {
   }
 }
 
+// ---------------------------------------------------------------- simulated IMU
+// The body's motion from the wheel speeds, plus noise and gravity.
+SimBno055 simImu;
+SimWire Wire;
+static double bodyV[2], bodyA[2], bodyWz, bodyYaw;
+
+static void stepBody(double dt) {
+  if (dt <= 0) return;
+  const RobotConfig c;
+  const double* w = wheelSpeed;
+  double v[2] = {c.wheelRadius / 4 * (w[0] + w[1] + w[2] + w[3]),
+                 c.wheelRadius / 4 * (-w[0] + w[1] + w[2] - w[3])};
+  bodyWz = c.wheelRadius / (4 * c.halfSum) * (-w[0] + w[1] - w[2] + w[3]);
+  for (int i = 0; i < 2; i++) { bodyA[i] = (v[i] - bodyV[i]) / dt; bodyV[i] = v[i]; }
+  bodyYaw += bodyWz * dt;
+}
+static double noise(double sd) {
+  double s = 0;
+  for (int i = 0; i < 12; i++) s += rand() / (double)RAND_MAX;
+  return (s - 6) * sd;
+}
+void simImuUpdate() {
+  bool fusion = simImu.reg[0x3D] == 0x08 && simImu.reg[0x3B] == 0x02;   // mode and units as expected
+  simImu.put(0x08, 100 * (bodyA[0] - bodyV[1] * bodyWz + noise(0.03)));
+  simImu.put(0x0A, 100 * (bodyA[1] + bodyV[0] * bodyWz + noise(0.03)));
+  simImu.put(0x0C, 100 * (9.81 + noise(0.03)));
+  for (int i = 0; i < 3; i++) simImu.put(0x14 + 2 * i, 900 * ((i == 2 ? bodyWz : 0) + noise(0.003)));
+  simImu.put(0x20, fusion ? 16384 * cos(bodyYaw / 2) : 0);
+  simImu.put(0x22, 0);
+  simImu.put(0x24, 0);
+  simImu.put(0x26, fusion ? 16384 * sin(bodyYaw / 2) : 0);
+  simImu.reg[0x35] = 0x3C;                             // gyro 3, accel 3
+}
+
 // ---------------------------------------------------------------- Arduino functions
 static const auto t0 = std::chrono::steady_clock::now();
 static double seconds() {
@@ -98,6 +134,7 @@ int main(int argc, char** argv) {
     if (a == "--link") linkPath = argv[i + 1];
     else if (a == "--reverse-encoder") reverseEncoder = atoi(argv[i + 1]);
     else if (a == "--dead-encoder") deadEncoder = atoi(argv[i + 1]);
+    else if (a == "--imu") simImu.present = atoi(argv[i + 1]) != 0;
     else if (a == "--blocked") blockedWheel = atoi(argv[i + 1]);
     else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
   }
@@ -111,6 +148,7 @@ int main(int argc, char** argv) {
   if (symlink(name, linkPath.c_str()) != 0) { perror("symlink"); return 1; }
   signal(SIGINT, quit); signal(SIGTERM, quit);
   signal(SIGUSR1, [](int) { estop = !estop; });
+  signal(SIGUSR2, [](int) { simImu.ignoreReads = 10; });
   printf("Simulated ESP32 on %s\n", linkPath.c_str()); fflush(stdout);
 
   setup();
@@ -118,6 +156,7 @@ int main(int argc, char** argv) {
   while (true) {
     double now = seconds();
     stepChassis(now - last);
+    stepBody(now - last);
     last = now;
     loop();
     usleep(500);

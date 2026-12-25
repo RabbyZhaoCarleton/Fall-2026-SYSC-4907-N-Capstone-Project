@@ -5,6 +5,7 @@
 //   * turns them into four wheel speeds (mecanum.h),
 //   * holds each wheel at its speed with the encoders (wheel_control.h),
 //   * sends the encoder counts back, from which the Pi computes odometry,
+//   * sends the IMU's readings (imu_bno055.h),
 //   * stops the motors on: emergency stop, 0.5 s without a command, a reversed encoder.
 //
 // The Pi side is the ROS 2 package esp32_bridge. The messages are in protocol.h.
@@ -20,6 +21,7 @@
 #include "protocol.h"
 #include "mecanum.h"
 #include "wheel_control.h"
+#include "imu_bno055.h"
 
 // ================================================================ state
 RobotConfig cfg;
@@ -38,6 +40,8 @@ bool commandSeen = false;
 
 int   testWheel = -1;               // M message: this wheel runs open loop
 float testThrottle = 0;
+
+Bno055 imu;
 
 bool tuningOutput = false;
 uint32_t lastControlMs = 0, lastStatusMs = 0, lastTuningMs = 0, lastHelloMs = 0;
@@ -146,6 +150,16 @@ void handleMessage(char* body) {
       tuningOutput = v[0] != 0;
       send("A,D");
       break;
+    case 'K':
+      imu.requestCalibration();
+      break;
+    case 'L': {
+      uint8_t data[Bno055::CALIB_BYTES];
+      if (body[1] != ',' || !parseHex(body + 2, data, sizeof(data))) return;
+      imu.loadCalibration(data);
+      send("A,L");
+      break;
+    }
   }
 }
 
@@ -232,6 +246,7 @@ void sendStatus(uint32_t now) {
   if (anyReversed()) flags |= FLAG_ENCODER_REVERSED;
   for (int i = 0; i < NUM_WHEELS; i++) if (wheels[i].stalled) flags |= FLAG_WHEEL_STALLED;
   if (!configured) flags |= FLAG_NOT_CONFIGURED;
+  if (!imu.working()) flags |= FLAG_IMU_MISSING;
   long mv = 0;
 #if BATTERY_ENABLED
   mv = (long)(analogReadMilliVolts(BATTERY_PIN) * BATTERY_DIVIDER);
@@ -239,6 +254,23 @@ void sendStatus(uint32_t now) {
   char b[64];
   snprintf(b, sizeof(b), "S,%lu,%lu,%ld", (unsigned long)now, (unsigned long)flags, mv);
   send(b);
+}
+
+void pollImu(uint32_t now) {
+  ImuSample s;
+  char b[120];
+  if (imu.poll(now, s)) {
+    snprintf(b, sizeof(b), "I,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u", (unsigned long)now,
+             s.gyro[0], s.gyro[1], s.gyro[2], s.accel[0], s.accel[1], s.accel[2],
+             s.quat[0], s.quat[1], s.quat[2], s.quat[3], s.calib);
+    send(b);
+  }
+  if (imu.calibReady) {
+    imu.calibReady = false;
+    int n = snprintf(b, sizeof(b), "K,");
+    for (uint8_t v : imu.calibData) n += snprintf(b + n, sizeof(b) - n, "%02X", v);
+    send(b);
+  }
 }
 
 void sendTuning(uint32_t now) {
@@ -255,6 +287,7 @@ void setup() {
   setupMotors();                       // stop pulses first, before anything else
   setupEncoders();
   pinMode(ESTOP_PIN, INPUT_PULLUP);
+  imu.begin(IMU_SDA_PIN, IMU_SCL_PIN);
   Serial.setTxBufferSize(1024);        // must come before begin()
   Serial.begin(SERIAL_BAUD);
   lastControlMs = millis();
@@ -270,6 +303,7 @@ void loop() {
     controlStep(now, dt);
     sendEncoders(now);
   }
+  pollImu(now);
   if (now - lastStatusMs >= STATUS_PERIOD_MS) { lastStatusMs = now; sendStatus(now); }
   if (tuningOutput && now - lastTuningMs >= TUNING_PERIOD_MS) { lastTuningMs = now; sendTuning(now); }
   if (!configured && now - lastHelloMs >= 1000) { lastHelloMs = now; send("H," FIRMWARE_VERSION); }

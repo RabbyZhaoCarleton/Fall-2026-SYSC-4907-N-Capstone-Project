@@ -32,3 +32,12 @@ esp32_bridge:
     stddev_wz: 0.10               # rad/s
 
     battery_cells: 3
+
+    # -------------------------------------------------------------------- IMU
+    # imu_link's position is in maze_description. If the board is mounted turned or
+    # upside down, turn imu_joint there; every user of /imu goes through that frame.
+    imu_frame: imu_link
+    imu_calibration_file: ~/.ros/imu_calibration.txt
+    stddev_imu_orientation: 0.05  # rad
+    stddev_imu_gyro: 0.005        # rad/s          MEASURE: sensor_bringup imu_test --still
+    stddev_imu_accel: 0.05        # m/s^2          MEASURE: sensor_bringup imu_test --still

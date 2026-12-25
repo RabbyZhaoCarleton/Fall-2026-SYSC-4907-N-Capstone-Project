@@ -33,6 +33,7 @@ flowchart LR
 |---|---|---|---|
 | `/cmd_vel` | `geometry_msgs/TwistStamped` | in | `collision_recovery` (from Nav2) |
 | `/odom` | `nav_msgs/Odometry` | out, 50 Hz | EKF in `maze_navigation` |
+| `/imu` | `sensor_msgs/Imu` | out, 100 Hz | EKF, `collision_recovery`, GUI; see `sensor_bringup/docs/imu-guide.md` |
 | `/joint_states` | `sensor_msgs/JointState` | out, 50 Hz | `robot_state_publisher`, GUI wheel tab |
 | `/battery_state` | `sensor_msgs/BatteryState` | out, 5 Hz | GUI (once the divider is wired) |
 | `/estop` | `std_msgs/Bool`, latched | out | anything that must know about the switch |
@@ -91,7 +92,7 @@ Stop the bridge before `wheel_check`: only one program can use the port. Its out
 ### Run it
 ```bash
 ros2 launch esp32_bridge bridge.launch.py              # with the EKF; needs /imu
-ros2 launch esp32_bridge bridge.launch.py ekf:=false   # wheels only, until the IMU works
+ros2 launch esp32_bridge bridge.launch.py ekf:=false   # wheels only, without an IMU
 ```
 
 First test, still on blocks:
@@ -118,6 +119,7 @@ Tests: `cd esp32_bridge && python3 -m pytest -q test`
 | `NO DATA` | Port open, nothing arrives | Wrong port (the LiDAR?) or no firmware |
 | `ENCODER_REVERSED` | A wheel counts against its drive direction; motors are off | Run `wheel_check`, fix `encoder_signs`, restart the bridge |
 | `WHEEL_STALLED` | Told to turn but no counts | Something blocks the wheel, or its encoder is unplugged |
+| `IMU_MISSING` | The BNO055 doesn't answer | Normal for a second after start-up. Otherwise see the IMU guide. |
 | `ESTOP` | Switch pressed | Release it. The robot waits for a new command. |
 
 ## 7. What has and hasn't been tested
